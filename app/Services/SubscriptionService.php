@@ -52,9 +52,12 @@ class SubscriptionService
         if ($isGeorgian && filled(config('services.bog.client_id')) && filled(config('services.bog.secret')) && filled(config('services.bog.public_key'))) {
             $result['bog'] = ['label' => 'Bank of Georgia (GEL)', 'recurring' => (bool) config('services.bog.recurring_enabled'), 'currency' => 'GEL'];
         }
-        if (filled(config('services.flitt.merchant_id')) && filled(config('services.flitt.key'))) {
-            $currency = $isGeorgian ? 'GEL' : 'EUR';
+        $currency = $isGeorgian ? 'GEL' : 'EUR';
+        try {
+            app(FittService::class)->forCurrency($currency);
             $result['tbc_flitt'] = ['label' => 'TBC / Flitt ('.$currency.')', 'recurring' => (bool) config('services.flitt.recurring_enabled'), 'currency' => $currency];
+        } catch (RuntimeException) {
+            // An incomplete merchant must not be offered for checkout.
         }
 
         return $result;
@@ -159,6 +162,8 @@ class SubscriptionService
                 $reference = $response['id'] ?? null;
                 $url = collect($response['links'] ?? [])->firstWhere('rel', 'approve')['href'] ?? null;
             } elseif ($record->gateway === 'tbc_flitt') {
+                $flitt = app(FittService::class)->forSubscription($record);
+                $flitt->bindSubscription($record);
                 $payload = [
                     'order_id' => $record->checkout_key, 'order_desc' => $plan->label,
                     'amount' => (int) round((float) $record->amount * 100), 'currency' => $record->currency,
@@ -168,11 +173,12 @@ class SubscriptionService
                 ];
                 if ($record->auto_renew) {
                     $payload['subscription'] = 'Y';
+                    $payload['subscription_callback_url'] = $payload['server_callback_url'];
                     $payload['recurring_data'] = ['every' => $record->duration_days, 'period' => 'day',
                         'amount' => $payload['amount'], 'state' => 'shown_readonly', 'readonly' => 'Y', 'quantity' => max(1, min(120, (int) config('services.flitt.cycles', 120)))];
                 }
                 $record->update(['provider_request_started_at' => now(), 'gateway_subscription_id' => $record->checkout_key]);
-                $response = app(FittService::class)->createCheckout($payload);
+                $response = $flitt->createCheckout($payload);
                 $reference = $record->checkout_key;
                 $url = $response['checkout_url'] ?? null;
             } else {
@@ -284,7 +290,7 @@ class SubscriptionService
             if ($record->gateway === 'paypal') {
                 app(PaypalService::class)->cancel($record->gateway_subscription_id, $record->checkout_key.'-cancel');
             } elseif ($record->gateway === 'tbc_flitt') {
-                app(FittService::class)->stopSubscription($record->gateway_subscription_id);
+                app(FittService::class)->forSubscription($record)->stopSubscription($record->gateway_subscription_id);
             } elseif ($record->gateway === 'bog') {
                 app(BogPaymentService::class)->deleteSavedCard($record->gateway_subscription_id, $record->checkout_key);
             } else {

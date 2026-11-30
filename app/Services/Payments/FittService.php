@@ -2,8 +2,11 @@
 
 namespace App\Services\Payments;
 
+use App\Models\CustomerSubscriptions;
+use App\Models\SubscriptionPayment;
 use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use RuntimeException;
 
 class FittService
@@ -16,6 +19,8 @@ class FittService
 
     private string $currency;
 
+    private string $profile = 'legacy';
+
     public function __construct()
     {
         $this->baseUrl = (string) config('services.flitt.base_url');
@@ -23,14 +28,113 @@ class FittService
         $this->paymentKey = (string) config('services.flitt.key');
         $this->currency = (string) config('services.flitt.currency');
 
-        if ($this->merchantId === '' || $this->paymentKey === '') {
-            throw new RuntimeException('fitt EUR merchant credentials are missing.');
-        }
     }
 
     public function currency(): string
     {
-        return (string) config('services.flitt.currency');
+        return $this->currency;
+    }
+
+    public function forCurrency(string $currency): self
+    {
+        $currency = strtoupper(trim($currency));
+        if (! in_array($currency, ['GEL', 'EUR'], true)) {
+            throw new RuntimeException('Unsupported Flitt currency. Only GEL and EUR are supported.');
+        }
+        $merchant = config('services.flitt.merchants.'.$currency, []);
+        if (filled($merchant['merchant_id'] ?? null) || filled($merchant['key'] ?? null)) {
+            return $this->configured($currency, $currency, $merchant);
+        }
+        if ($currency === strtoupper((string) config('services.flitt.currency'))) {
+            return $this->configured($currency, 'legacy', [
+                'merchant_id' => config('services.flitt.merchant_id'), 'key' => config('services.flitt.key'),
+            ]);
+        }
+
+        throw new RuntimeException('Flitt '.$currency.' merchant credentials are missing.');
+    }
+
+    public function forSubscription(CustomerSubscriptions $subscription): self
+    {
+        if ($subscription->gateway !== 'tbc_flitt') {
+            throw new RuntimeException('This subscription does not use Flitt.');
+        }
+        $binding = SubscriptionPayment::query()->where('event_id', 'flitt:merchant:'.$subscription->checkout_key)->first();
+        if ($binding !== null) {
+            $profile = (string) data_get($binding->payload, 'profile', '');
+            $merchant = $profile === 'legacy'
+                ? ['merchant_id' => config('services.flitt.merchant_id'), 'key' => config('services.flitt.key')]
+                : config('services.flitt.merchants.'.$profile, []);
+            if ($binding->customer_subscription_id !== $subscription->id
+                || data_get($binding->payload, 'currency') !== $subscription->currency
+                || (string) ($merchant['merchant_id'] ?? '') !== (string) data_get($binding->payload, 'merchant_id')) {
+                throw new RuntimeException('The original Flitt merchant configuration has changed. Restore its credentials before retrying.');
+            }
+
+            return $this->configured($subscription->currency, $profile, $merchant);
+        }
+        if ($subscription->provider_request_started_at === null && $subscription->gateway_subscription_id === null && $subscription->checkout_url === null) {
+            return $this->forCurrency($subscription->currency);
+        }
+
+        // Legacy records predate merchant binding; keep their original global credentials.
+        return $this->configured($subscription->currency, 'legacy', [
+            'merchant_id' => config('services.flitt.merchant_id'), 'key' => config('services.flitt.key'),
+        ]);
+    }
+
+    public function bindSubscription(CustomerSubscriptions $subscription): void
+    {
+        if ($subscription->gateway !== 'tbc_flitt' || $subscription->currency !== $this->currency || blank($subscription->checkout_key)) {
+            throw new RuntimeException('Flitt merchant binding does not match this subscription.');
+        }
+        $binding = SubscriptionPayment::query()->firstOrCreate(['event_id' => 'flitt:merchant:'.$subscription->checkout_key], [
+            'customer_subscription_id' => $subscription->id, 'gateway' => 'tbc_flitt',
+            'kind' => 'merchant_binding', 'status' => 'bound', 'currency' => $this->currency,
+            'payload' => ['merchant_id' => $this->merchantId, 'currency' => $this->currency, 'profile' => $this->profile],
+        ]);
+        if ($subscription->gateway !== 'tbc_flitt' || $subscription->currency !== $this->currency
+            || $binding->customer_subscription_id !== $subscription->id || $binding->payload !== [
+                'merchant_id' => $this->merchantId, 'currency' => $this->currency, 'profile' => $this->profile,
+            ]) {
+            throw new RuntimeException('Flitt merchant binding does not match this subscription.');
+        }
+    }
+
+    public function matchesMerchant(array $payload): bool
+    {
+        return (string) ($payload['merchant_id'] ?? '') === $this->merchantId;
+    }
+
+    public function decodeResponse(array $payload): array
+    {
+        if (($payload['version'] ?? null) !== '2.0') {
+            return $payload;
+        }
+        $decoded = is_string($payload['data'] ?? null) ? base64_decode($payload['data'], true) : false;
+        $order = $decoded === false ? null : json_decode($decoded, true)['order'] ?? null;
+        if (! is_array($order)) {
+            throw new RuntimeException('Invalid Flitt API 2.0 response.');
+        }
+
+        return $order;
+    }
+
+    private function configured(string $currency, string $profile, array $merchant): self
+    {
+        if (! in_array($currency, ['GEL', 'EUR'], true)) {
+            throw new RuntimeException('Unsupported Flitt currency. Only GEL and EUR are supported.');
+        }
+        if (blank($merchant['merchant_id'] ?? null) || blank($merchant['key'] ?? null)) {
+            throw new RuntimeException('Flitt '.$currency.' merchant credentials are missing.');
+        }
+        $provider = clone $this;
+        $provider->currency = $currency;
+        $provider->profile = $profile;
+        $provider->merchantId = (string) $merchant['merchant_id'];
+        $provider->paymentKey = (string) $merchant['key'];
+
+        return $provider;
     }
 
     public function createCheckout(array $parameters): array
@@ -85,6 +189,9 @@ class FittService
 
     public function generateSignature(array $parameters): string
     {
+        if ($this->paymentKey === '') {
+            throw new RuntimeException('Flitt payment key is missing.');
+        }
         if (($parameters['version'] ?? null) === '2.0') {
             if (! is_string($parameters['data'] ?? null)) {
                 throw new RuntimeException('Invalid Flitt API 2.0 data.');
@@ -183,6 +290,14 @@ class FittService
 
     private function request(string $endpoint, array $parameters): array
     {
+        if ($this->merchantId === '' || $this->paymentKey === '') {
+            throw new RuntimeException('Flitt merchant credentials are missing.');
+        }
+        if (isset($parameters['currency']) && $parameters['currency'] !== $this->currency) {
+            throw new RuntimeException('Flitt request currency does not match the selected merchant.');
+        }
+        $diagnostics = ['currency' => $this->currency] + array_intersect_key($parameters, array_flip(['order_id', 'currency']));
+        Log::info('Flitt request', $diagnostics + ['merchant_id' => $this->merchantId, 'endpoint' => $endpoint]);
         foreach ($parameters as $key => $value) {
             if (is_array($value) && $key !== 'recurring_data') {
                 $parameters[$key] = json_encode($value, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
@@ -200,6 +315,7 @@ class FittService
 
         $response = Http::acceptJson()
             ->asJson()
+            ->connectTimeout(5)
             ->timeout(30)
             ->post($this->baseUrl.$endpoint, [
                 'request' => $parameters,
@@ -214,6 +330,8 @@ class FittService
         }
 
         if (($data['response_status'] ?? null) === 'failure') {
+            Log::warning('Flitt request rejected', ['merchant_id' => $this->merchantId] + $diagnostics
+                + array_intersect_key($data, array_flip(['payment_id', 'order_status', 'response_status', 'response_code', 'error_code'])));
             throw new RuntimeException(
                 (string) ($data['error_message']
                     ?? $data['response_description']
@@ -237,15 +355,21 @@ class FittService
         }
 
         if (($data['version'] ?? null) === '2.0') {
-            $decoded = base64_decode($data['data'], true);
-            $data = $decoded === false ? null : json_decode($decoded, true, flags: JSON_THROW_ON_ERROR)['order'] ?? null;
-            if (! is_array($data)) {
-                throw new RuntimeException('Invalid Flitt API 2.0 response.');
-            }
+            $data = $this->decodeResponse($data);
             if (($data['response_status'] ?? null) === 'failure') {
+                Log::warning('Flitt request rejected', ['merchant_id' => $this->merchantId] + $diagnostics
+                    + array_intersect_key($data, array_flip(['payment_id', 'order_status', 'response_status', 'response_code', 'error_code'])));
                 throw new RuntimeException((string) ($data['error_message'] ?? 'fitt request failed.'));
             }
         }
+
+        if ((isset($data['merchant_id']) && ! $this->matchesMerchant($data))
+            || (isset($data['currency']) && $data['currency'] !== $this->currency)
+            || (isset($data['order_id'], $diagnostics['order_id']) && $data['order_id'] !== $diagnostics['order_id'])) {
+            throw new RuntimeException('Flitt response does not match the requested merchant, currency or order.');
+        }
+        Log::info('Flitt response', ['merchant_id' => $this->merchantId, 'http_status' => $response->status()] + $diagnostics
+            + array_intersect_key($data, array_flip(['payment_id', 'order_status', 'response_status', 'response_code', 'error_code'])));
 
         return $data;
     }

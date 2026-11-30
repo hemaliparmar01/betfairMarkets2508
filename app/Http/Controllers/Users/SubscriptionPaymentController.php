@@ -14,6 +14,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Throwable;
@@ -108,17 +109,22 @@ class SubscriptionPaymentController extends Controller
                 $payload = json_decode($payload, true, flags: JSON_THROW_ON_ERROR);
             }
             abort_unless(is_array($payload), 422);
-            $provider = app(FittService::class);
-            abort_unless($provider->verifySignature($payload), 401);
-            if (($payload['version'] ?? null) === '2.0') {
-                $decoded = base64_decode($payload['data'], true);
-                $payload = $decoded === false ? null : json_decode($decoded, true, flags: JSON_THROW_ON_ERROR)['order'] ?? null;
-                abort_unless(is_array($payload), 422);
+            abort_unless(is_string($payload['signature'] ?? null) && $payload['signature'] !== '', 401);
+            $signedPayload = $payload;
+            try {
+                $payload = app(FittService::class)->decodeResponse($payload);
+            } catch (\RuntimeException) {
+                abort(422);
             }
-            abort_unless((string) ($payload['merchant_id'] ?? '') === (string) config('services.flitt.merchant_id'), 401);
             $merchant = is_string($payload['merchant_data'] ?? null) ? json_decode($payload['merchant_data'], true) : ($payload['merchant_data'] ?? []);
-            $key = $merchant['checkout_key'] ?? $payload['order_id'] ?? '';
+            $key = is_array($merchant) ? ($merchant['checkout_key'] ?? (filled($payload['parent_order_id'] ?? null) ? $payload['parent_order_id'] : ($payload['order_id'] ?? ''))) : '';
+            abort_unless(is_string($key) && $key !== '', 422);
             $record = CustomerSubscriptions::query()->where('gateway', 'tbc_flitt')->where('checkout_key', $key)->firstOrFail();
+            $provider = app(FittService::class)->forSubscription($record);
+            abort_unless($provider->verifySignature($signedPayload) && $provider->matchesMerchant($payload), 401);
+            abort_unless(($payload['currency'] ?? null) === $record->currency, 422);
+            Log::info('Flitt callback verified', array_intersect_key($payload,
+                array_flip(['merchant_id', 'currency', 'order_id', 'payment_id', 'order_status', 'response_status', 'response_code', 'error_code'])));
             $paymentId = (string) ($payload['payment_id'] ?? '');
             abort_unless($paymentId !== '' && filled($payload['order_id'] ?? null), 422);
             $eventId = 'flitt:'.$paymentId.':'.($payload['order_status'] ?? '');

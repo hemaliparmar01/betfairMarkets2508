@@ -40,6 +40,10 @@ return [
         'merchant_id' => env('FLITT_MERCHANT_ID'),
         'key' => env('FLITT_PAYMENT_KEY'),
         'currency' => env('FLITT_CURRENCY', 'EUR'),
+        'merchants' => [
+            'GEL' => ['merchant_id' => env('FLITT_GEL_MERCHANT_ID'), 'key' => env('FLITT_GEL_PAYMENT_KEY')],
+            'EUR' => ['merchant_id' => env('FLITT_EUR_MERCHANT_ID'), 'key' => env('FLITT_EUR_PAYMENT_KEY')],
+        ],
         'recurring_enabled' => env('FLITT_RECURRING_ENABLED', true),
         'cycles' => (int) env('FLITT_SUBSCRIPTION_CYCLES', 120),
     ],

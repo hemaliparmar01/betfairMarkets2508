@@ -47,6 +47,8 @@ class SubscriptionTest extends TestCase
             'services.paypal.client_id' => 'test-client', 'services.paypal.secret' => 'test-secret', 'services.paypal.webhook_id' => 'test-webhook',
             'services.flitt.base_url' => 'https://test.flitt.example', 'services.flitt.merchant_id' => '123',
             'services.flitt.key' => 'test-key', 'services.flitt.currency' => 'EUR', 'services.flitt.recurring_enabled' => true,
+            'services.flitt.merchants.GEL' => ['merchant_id' => '123', 'key' => 'test-key'],
+            'services.flitt.merchants.EUR' => [],
         ]);
         $this->customer = CustomerFactory::new()->create();
         $this->plan = SubscriptionsFactory::new()->create(['label' => 'Premium', 'paypal_plan_id' => 'P-TEST']);
@@ -842,7 +844,7 @@ class SubscriptionTest extends TestCase
 
     public function test_unconfigured_gateways_are_not_offered(): void
     {
-        config(['services.bog.client_id' => null, 'services.flitt.key' => null]);
+        config(['services.bog.client_id' => null, 'services.flitt.key' => null, 'services.flitt.merchants.GEL' => []]);
         $this->assertSame([], app(SubscriptionService::class)->gateways('GE'));
         Http::assertNothingSent();
     }
