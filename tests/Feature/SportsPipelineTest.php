@@ -760,6 +760,40 @@ class SportsPipelineTest extends TestCase
         $this->assertSame('Prematch', $after['fixture-12']['result_status']);
     }
 
+    public function test_horse_estimated_pressure_counts_only_websocket_reductions_and_resets_after_suspension(): void
+    {
+        Cache::store('redis')->put('Betfair:racing:connection', ['state' => 'connected', 'at' => time(), 'session' => 10]);
+        Cache::store('redis')->put('Betfair:racing:feed:horse_prematch', ['state' => 'live', 'at' => time()]);
+        $sync = $this->sync('HorseRacing');
+        $fixture = $this->betfair('HorseRacing', ['openTimestamp' => gmdate('c', time() + 240)]);
+        $fixture['markets'][0] = array_replace($fixture['markets'][0], ['liquidity_session' => 10, 'liquidity_feed' => 'horse_prematch', 'backSize' => 10000, 'laySize' => 10000]);
+        $sync->mergeBetfairWebSocketData(['456' => $fixture]);
+        $fixture['markets'][0] = array_replace($fixture['markets'][0], ['backSize' => 2000, 'laySize' => 7000, 'backOdds' => 1.99]);
+        $sync->mergeBetfairWebSocketData(['456' => $fixture]);
+        $runner = array_values(getInRedis('HorseRacing:matches'))[0]['markets']['456_WIN']['11|0'];
+        $this->assertSame(8000.0, (float) $runner['_estimated_pressure']['total']['back_activity']);
+        $this->assertSame(0.0, (float) $runner['_estimated_pressure']['total']['lay_activity']);
+        $fixture['markets'][0] = array_replace($fixture['markets'][0], ['laySize' => 4000, 'backOdds' => 2.0, 'layOdds' => 2.03]);
+        $sync->mergeBetfairWebSocketData(['456' => $fixture]);
+        $runner = array_values(getInRedis('HorseRacing:matches'))[0]['markets']['456_WIN']['11|0'];
+        $this->assertSame(3000.0, (float) $runner['_estimated_pressure']['total']['lay_activity']);
+        $rest = $fixture;
+        unset($rest['markets'][0]['liquidity_session'], $rest['markets'][0]['liquidity_feed']);
+        $rest['markets'][0]['backSize'] = 777;
+        $sync->mergeBetfairWebSocketData(['456' => $rest]);
+        $after = array_values(getInRedis('HorseRacing:matches'))[0]['markets']['456_WIN']['11|0'];
+        $this->assertSame($runner['_estimated_pressure'], $after['_estimated_pressure']);
+        $fixture['markets'][0]['backSize'] = 1000;
+        $fixture['markets'][0]['backOdds'] = 1.99;
+        $sync->mergeBetfairWebSocketData(['456' => $fixture]);
+        $after = array_values(getInRedis('HorseRacing:matches'))[0]['markets']['456_WIN']['11|0'];
+        $this->assertSame(9000.0, (float) $after['_estimated_pressure']['total']['back_activity']);
+        $sync->mergeBetfairWebSocketData(['456' => ['win_market_status' => 'SUSPENDED']]);
+        $sync->mergeBetfairWebSocketData(['456' => $fixture]);
+        $after = array_values(getInRedis('HorseRacing:matches'))[0]['markets']['456_WIN']['11|0'];
+        $this->assertSame(0, $after['_estimated_pressure']['total']['observations']);
+    }
+
     #[DataProvider('racingSports')]
     public function test_racing_rest_refresh_preserves_only_confirmed_unchanged_session(string $prefix): void
     {

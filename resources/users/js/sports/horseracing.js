@@ -1,3 +1,4 @@
+import { horsePressureStatus, renderHorseMarketPressure } from '../horseMarketPressure.js';
 import { createHorseOddsBook, mergeHorseRunners, watchHorseOdds } from '../horseOddsStream.js';
 import { fixtureVersions, updateFixtureRows } from '../auth/dom.js';
 import { renderOddsHistory } from '../oddsHistory';
@@ -384,6 +385,8 @@ function horseFavouriteRanks(runners, requireOpening = true) {
 const horseDetail = document.querySelector('[data-horse-detail]');
 if (horseDetail) {
     const monitoringOpening = true;
+    const estimatedPressure = horseDetail.dataset.raceSport === 'horseracing';
+    let pressureSignature = '';
     let detail = JSON.parse(horseDetail.dataset.horsePayload);
     let selectedMarket = 'WIN';
     let timer = null; let loading = false; let queued = false;
@@ -419,6 +422,16 @@ if (horseDetail) {
             scheduleDetail();
         }
         el.textContent = text; el.className = `text-xs font-semibold ${color}`;
+        if (estimatedPressure) {
+            const market = detail.markets.find(m => m.type === selectedMarket) ?? detail.markets[0];
+            const signature = JSON.stringify((market?.runners ?? []).map(r => horsePressureStatus(r.estimated_pressure, detail.race.start_time)));
+            if (signature !== pressureSignature) {
+                pressureSignature = signature;
+                const panels = container.querySelectorAll('[data-estimated-pressure]');
+                panels.forEach((panel, index) => { panel.innerHTML = renderHorseMarketPressure(market?.runners[index]?.estimated_pressure, detail.race.start_time); });
+            }
+        }
+
     }
     function renderRunners() {
         status.textContent = detail.race.status === 'Finished' ? 'Finished' : detail.race.market_status === 'SUSPENDED' ? 'Suspended' : 'Upcoming';
@@ -457,7 +470,7 @@ if (horseDetail) {
                 const percent = change.arrow ? `<span class="change-pct ${change.direction}">${change.pct>0?'+':''}${change.pct.toFixed(1)}%</span>` : '';
                 const bolt = fresh && Math.abs(tickChange.pct)>=8 ? '<span class="sharp-change">⚡</span>' : '';
                 const tooltip = side === 'back' ? `${monitoringOpening ? 'Opening' : 'Initial'} ${price(runner.initialBackOdds)} → Current ${price(current)}` : `Previous ${price(comparison)} → Current ${price(current)}`;
-                return `<div class="odd-box ${side}-box ${flash}" data-label="${side === 'back' ? (globalThis.bfTranslations?.["Back"] ?? "Back") : (globalThis.bfTranslations?.["Lay"] ?? "Lay")}" tabindex="0" data-horseracing-odds-tooltip="${tooltip}">${bolt}<div class="odd-value">${price(current)}${change.arrow ? `<span class="change-arrow ${change.direction} ${Math.abs(change.pct)>=5?'double':''}">${change.arrow}</span>` : ''}</div><div class="text-[11px] font-semibold" data-available-size="${side}">${(globalThis.bfTranslations?.["Size"] ?? "Size")} ${size.toLocaleString(undefined,{maximumFractionDigits:2})}</div>${history}${percent}${index===0?`<div class="mt-2 w-full"><img src="${escapeHorse(horseDetail.dataset.marketChartUrl + '?marketId=' + detail.race.id + '&selectionId=' + runner.runnerId)}" alt="Market Chart"></div>`:''}</div>`;
+                return `<div class="odd-box ${side}-box ${flash}" data-label="${side === 'back' ? (globalThis.bfTranslations?.["Back"] ?? "Back") : (globalThis.bfTranslations?.["Lay"] ?? "Lay")}" tabindex="0" data-horseracing-odds-tooltip="${tooltip}">${bolt}<div class="odd-value">${price(current)}${change.arrow ? `<span class="change-arrow ${change.direction} ${Math.abs(change.pct)>=5?'double':''}">${change.arrow}</span>` : ''}</div><div class="text-[11px] font-semibold" data-available-size="${side}">${estimatedPressure ? (globalThis.bfTranslations?.[side === "back" ? "BACK Liquidity" : "LAY Liquidity"] ?? (side === "back" ? "BACK Liquidity" : "LAY Liquidity")) : (globalThis.bfTranslations?.["Size"] ?? "Size")} ${size.toLocaleString(undefined,{maximumFractionDigits:2})}</div>${history}${percent}${index===0?`<div class="mt-2 w-full"><img src="${escapeHorse(horseDetail.dataset.marketChartUrl + '?marketId=' + detail.race.id + '&selectionId=' + runner.runnerId)}" alt="Market Chart"></div>`:''}</div>`;
             }).join('');
             lastPrices.set(key,{back:Number(runner.currentBackOdds),lay:Number(runner.layOdds),backSize:Number(runner.backSize ?? 0),laySize:Number(runner.laySize ?? 0)});
             const pressure = ['back','lay'].includes(runner.pressure_type) ? runner.pressure_type : 'neutral';
@@ -465,7 +478,7 @@ if (horseDetail) {
             const width = maximum > 0 ? Math.min(100,amount/maximum*100) : 0;
             const name = escapeHorse(String(runner.runner).replace(/^\d+\.\s*/,''));
             const number = runner.number ?? runner.trap ?? '—';
-            return `<div class="runner-row" data-runner-id="${escapeHorse(runner.runnerId)}"><div class="runner-name-mobile"><span>${escapeHorse(number)} ${name}</span>${badge}</div><div class="horse-desktop runner-name flex items-center gap-2 text-sm font-semibold"><span class="text-xs text-[var(--text-gray-400)]">${escapeHorse(number)}</span>${name}</div><div class="horse-desktop text-center">${badge}</div>${boxes}<div class="pressure-container"><div class="pressure-label"><span style="color:${pressure==='back'?'var(--text-success)':pressure==='lay'?'var(--text-danger)':'var(--text-brand-30-2)'}">${pressure==='back'?(globalThis.bfTranslations?.["⬇ BACK"] ?? "⬇ BACK"):pressure==='lay'?(globalThis.bfTranslations?.["⬆ LAY"] ?? "⬆ LAY"):'—'}</span><span>${amount>0?`Available ${amount.toLocaleString(undefined,{maximumFractionDigits:2})}`:(globalThis.bfTranslations?.["No pressure"] ?? "No pressure")}</span></div><div class="pressure-bar-bg"><div class="pressure-bar-fill ${pressure}" style="width:${width}%"></div></div></div></div>`;
+            return `<div class="runner-row" data-runner-id="${escapeHorse(runner.runnerId)}"><div class="runner-name-mobile"><span>${escapeHorse(number)} ${name}</span>${badge}</div><div class="horse-desktop runner-name flex items-center gap-2 text-sm font-semibold"><span class="text-xs text-[var(--text-gray-400)]">${escapeHorse(number)}</span>${name}</div><div class="horse-desktop text-center">${badge}</div>${boxes}${estimatedPressure ? `<div class="pressure-container" data-estimated-pressure>${renderHorseMarketPressure(runner.estimated_pressure, detail.race.start_time)}</div>` : `<div class="pressure-container"><div class="pressure-label"><span style="color:${pressure==='back'?'var(--text-success)':pressure==='lay'?'var(--text-danger)':'var(--text-brand-30-2)'}">${pressure==='back'?(globalThis.bfTranslations?.["⬇ BACK"] ?? "⬇ BACK"):pressure==='lay'?(globalThis.bfTranslations?.["⬆ LAY"] ?? "⬆ LAY"):'—'}</span><span>${amount>0?`Available ${amount.toLocaleString(undefined,{maximumFractionDigits:2})}`:(globalThis.bfTranslations?.["No pressure"] ?? "No pressure")}</span></div><div class="pressure-bar-bg"><div class="pressure-bar-fill ${pressure}" style="width:${width}%"></div></div></div>`}</div>`;
         }).join('');
         countdown();
     }

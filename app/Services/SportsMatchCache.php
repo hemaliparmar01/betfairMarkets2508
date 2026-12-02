@@ -89,7 +89,7 @@ class SportsMatchCache extends MatchRecordCache
         }
         if (in_array($this->sport(), ['horseracing', 'greyhounds'], true)) {
             $entry['_sort_markets'] = array_map(static fn (array $runners): array => array_map(
-                static fn (array $runner): array => array_diff_key($runner, ['backOddsHistory' => true, 'movementHistory' => true, 'recentOddsHistory' => true]), $runners), $match['markets'] ?? []);
+                static fn (array $runner): array => array_diff_key($runner, ['backOddsHistory' => true, 'movementHistory' => true, 'recentOddsHistory' => true, '_estimated_pressure' => true]), $runners), $match['markets'] ?? []);
         }
 
         return $entry;

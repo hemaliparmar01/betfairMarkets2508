@@ -8,6 +8,7 @@ use App\Jobs\PersistHorseRacingMatches;
 use App\Jobs\PublishHorseRacingOdds;
 use App\Models\HorseRacingMarket;
 use App\Models\HorseRacingMatch;
+use App\Services\HorseRacingMarketPressure;
 use App\Services\HorseRacingOddsStream;
 use App\Services\MarketActivityLiquidity;
 use Carbon\Carbon;
@@ -141,6 +142,11 @@ class HorseRacingSyncController extends Controller
                 if (($event['win_market_status'] ?? null) === 'SUSPENDED') {
                     if ($before !== null && ($before['market_status'] ?? '') !== 'SUSPENDED') {
                         $matches[$key]['market_status'] = 'SUSPENDED';
+                        foreach ($matches[$key]['markets'] ?? [] as $marketKey => $selections) {
+                            foreach ($selections as $selectionKey => $selection) {
+                                unset($matches[$key]['markets'][$marketKey][$selectionKey]['_estimated_pressure']);
+                            }
+                        }
                         $changed[$key] = $matches[$key];
                     }
 
@@ -190,6 +196,11 @@ class HorseRacingSyncController extends Controller
                     );
                     $hasPreviousOpening = hasMeaningfulOpeningOdds($previous);
                     $runner = updateOddsMonitoring($runner, $previous, $now, true, continuity: $continuityByMarket[$marketKey]);
+                    $runner['_estimated_pressure'] = HorseRacingMarketPressure::observe(
+                        $quote + ['_observed_at' => $event['_received_at'] ?? $now], $previous['_estimated_pressure'] ?? [], $race, $now,
+                        $now >= $race['timestamp'] - 600 && $now < $race['timestamp']
+                            ? ($continuityHealth['horse_prematch'] ??= racingFeedHealth('horse_prematch')) : []
+                    );
                     $previous = $hasPreviousOpening ? $previous : [];
                     $current = $runner['currentBackOdds'];
                     $validQuote = $current > 1;

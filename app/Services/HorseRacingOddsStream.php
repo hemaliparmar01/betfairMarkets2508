@@ -27,10 +27,14 @@ class HorseRacingOddsStream
     public function packets(array $match): array
     {
         $runners = [];
+        $now = microtime(true);
+        $feed = $now >= (int) $match['timestamp'] - 600 && $now < (int) $match['timestamp'] ? racingFeedHealth('horse_prematch') : [];
         foreach ($match['markets'] ?? [] as $market) {
             foreach ($market as $runner) {
+                $runner['estimated_pressure'] = $now >= (int) $match['timestamp'] - 600 && ($now < (int) $match['timestamp'] || ! empty($runner['_estimated_pressure']))
+                    ? HorseRacingMarketPressure::summary($runner['_estimated_pressure'] ?? [], $match, $now, $feed) : null;
                 $runners[] = array_intersect_key($runner, array_flip(['marketId', 'marketType', 'runnerId', 'runner', 'handicap', 'sortPriority', 'number',
-                    'initialBackOdds', 'initialBackOddsTimestamp', 'opening_odds_source', 'currentBackOdds', 'previousBackOdds', 'backSize', 'layOdds', 'previousLayOdds', 'laySize', 'odds_direction', 'pressure_type', 'pressure_amount', 'pressure_source']));
+                    'initialBackOdds', 'initialBackOddsTimestamp', 'opening_odds_source', 'currentBackOdds', 'previousBackOdds', 'backSize', 'layOdds', 'previousLayOdds', 'laySize', 'odds_direction', 'pressure_type', 'pressure_amount', 'pressure_source', 'estimated_pressure']));
             }
         }
         $chunks = [];

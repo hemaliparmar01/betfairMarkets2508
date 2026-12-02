@@ -12,10 +12,10 @@
             </div>
         </div>
         <div class="mb-3 flex flex-wrap gap-2" data-horse-markets>@foreach ($detail['markets'] as $market)<button type="button" data-horse-market="{{ $market['type'] }}" class="rounded-full border border-[var(--border-control)] px-3 py-1 text-xs font-semibold [&.active]:bg-[var(--surface-heading)] [&.active]:text-white">{{ $market['type'] }}</button>@endforeach</div>
-        <p class="mb-3 text-xs text-[rgb(var(--text-muted))]">{{ __('Pressure shows odds direction and available exchange liquidity, not traded volume.') }}</p>
+        <p class="mb-3 text-xs text-[rgb(var(--text-muted))]">{{ $raceSport === 'horseracing' ? __('Estimated from available-size changes. Cancellations and repricing may affect this signal; this is not matched volume.') : __('Pressure shows odds direction and available exchange liquidity, not traded volume.') }}</p>
         <p data-horse-error class="hidden mb-3 text-sm text-[var(--text-red-500)]"></p>
         <div class="overflow-hidden rounded-lg border border-[var(--border-gray-200)] bg-[rgb(var(--surface))] dark:border-[rgb(var(--border))] dark:bg-[rgb(var(--surface))]">
-            <div class="runner-header"><div>{{ __('Runner') }}</div><div class="text-center">{{ __('Favourite') }}</div><div class="text-center">{{ __('Back') }}</div><div class="text-center">{{ __('Lay') }}</div><div class="text-center">{{ __('Available Liquidity Pressure') }}</div></div>
+            <div class="runner-header"><div>{{ __('Runner') }}</div><div class="text-center">{{ __('Favourite') }}</div><div class="text-center">{{ __('Back') }}</div><div class="text-center">{{ __('Lay') }}</div><div class="text-center">{{ $raceSport === 'horseracing' ? __('Estimated Market Pressure') : __('Available Liquidity Pressure') }}</div></div>
             <div id="runners-container" aria-live="polite">@if (($detail['race']['available'] ?? true) === false)<p class="p-8 text-center">{{ __('Race details and odds become available five minutes before the start.') }}</p>@elseif (! $checkAuthAndSubscription['display_odds'])<p class="flex items-center justify-center gap-3 p-8">@include('lock_icon') {{ __('Log in with an active subscription to view race odds.') }}</p>@endif</div>
         </div>
             <div class="mt-6 p-4 bg-[var(--surface-gray-50)] rounded-lg border border-[var(--border-gray-200)] dark:bg-[rgb(var(--bg))] dark:border-[rgb(var(--border))]">

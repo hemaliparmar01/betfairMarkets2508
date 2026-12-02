@@ -1,0 +1,244 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Http\Controllers\Users\HorseRacing\HorseRacingController;
+use App\Services\CustomerAuthService;
+use App\Services\HorseRacingMarketPressure as Pressure;
+use App\Services\HorseRacingOddsStream;
+use Database\Factories\CustomerFactory;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Cache;
+use PHPUnit\Framework\Attributes\TestWith;
+use Tests\TestCase;
+
+class HorseRacingMarketPressureTest extends TestCase
+{
+    use RefreshDatabase;
+
+    #[TestWith([true])]
+    #[TestWith([false])]
+    public function test_detail_endpoint_exposes_estimates_only_to_subscribed_customers_and_never_internal_state(bool $subscribed): void
+    {
+        $this->withoutMiddleware(CustomerAuthService::class);
+        if ($subscribed) {
+            $this->actingAs(CustomerFactory::new()->create(['trial_ends_at' => now()->addDay()]), 'customers');
+        }
+        config(['cache.stores.redis.driver' => 'array']);
+        Cache::purge('redis');
+        Cache::store('redis')->put('Betfair:racing:connection', ['state' => 'connected', 'at' => time(), 'session' => 10]);
+        Cache::store('redis')->put('Betfair:racing:feed:horse_prematch', ['state' => 'live', 'at' => time()]);
+        $race = $this->race() + ['team1' => 'Test Course', 'team2' => 'Test Race', 'tournament' => 'Meeting', 'status' => 'Prematch', 'minutes' => 'Soon', 'id' => '1.123'];
+        $race['timestamp'] = time() + 200;
+        $state = Pressure::observe($this->quote(), [], $race, microtime(true) - 2, $this->feed());
+        $quote = $this->quote(['backSize' => 9000, 'backOdds' => 1.99]);
+        $state = Pressure::observe($quote, $state, $race, microtime(true) - 1, $this->feed());
+        $race['markets']['1.123_WIN'] = [$quote + ['_estimated_pressure' => $state]];
+        $this->partialMock(HorseRacingController::class, function ($mock) use ($race): void {
+            $mock->shouldReceive('getHorseRacingMatchDetail')->with('1.123')->andReturn($race);
+        });
+        $response = $this->getJson(route('horseracing.matches.show', ['matchId' => '1.123'], false));
+        $response->assertDontSee('_estimated_pressure');
+        if ($subscribed) {
+            $response->assertOk()->assertJsonPath('markets.0.runners.0.estimated_pressure.total.back_activity', 1000);
+        } else {
+            $response->assertForbidden()->assertDontSee('estimated_pressure');
+        }
+    }
+
+    private const START = 2000000000;
+
+    private function race(): array
+    {
+        return ['timestamp' => self::START, 'market_status' => 'OPEN', 'result_status' => 'Prematch', 'betfair_match_id' => '1.123'];
+    }
+
+    private function feed(): array
+    {
+        return ['state' => 'live', 'session' => 10];
+    }
+
+    private function quote(array $changes = []): array
+    {
+        return array_replace(['marketId' => '1.123', 'runnerId' => 1, 'marketType' => 'WIN', 'handicap' => 0,
+            'backOdds' => 2.0, 'layOdds' => 2.02, 'backSize' => 10000, 'laySize' => 10000,
+            'liquidity_session' => 10, 'liquidity_feed' => 'horse_prematch', 'liquidity_book' => 'same-members'], $changes);
+    }
+
+    private function baseline(float $remaining = 500): array
+    {
+        return Pressure::observe($this->quote(), [], $this->race(), self::START - $remaining, $this->feed());
+    }
+
+    public function test_reductions_estimate_consumption_and_use_the_requested_net_formula(): void
+    {
+        $state = Pressure::observe($this->quote(['backSize' => 2000, 'backOdds' => 1.99, 'layOdds' => 2.01]),
+            $this->baseline(), $this->race(), self::START - 499, $this->feed());
+        $state = Pressure::observe($this->quote(['backSize' => 2000, 'laySize' => 7000]),
+            $state, $this->race(), self::START - 498, $this->feed());
+        $result = Pressure::summary($state, $this->race(), self::START - 498, $this->feed());
+        $this->assertSame(8000.0, $result['total']['back_activity']);
+        $this->assertSame(3000.0, $result['total']['lay_activity']);
+        $this->assertEqualsWithDelta(45.45454545, $result['total']['net'], 0.00001);
+        $this->assertEqualsWithDelta(100, $result['total']['back_percent'] + $result['total']['lay_percent'], 0.00001);
+        $this->assertSame('BACK', $result['total']['direction']);
+        $this->assertFalse($result['total']['mixed']);
+    }
+
+    #[TestWith([10000, 2000, 2.01, 2.03, 0, 8000, 'LAY', false])]
+    #[TestWith([2000, 10000, 1.99, 2.01, 8000, 0, 'BACK', false])]
+    #[TestWith([2000, 9000, 2.01, 2.03, 0, 1000, 'NEUTRAL', true])]
+    #[TestWith([9000, 2000, 1.99, 2.01, 1000, 0, 'NEUTRAL', true])]
+    #[TestWith([9000, 9000, 2.0, 2.02, 0, 0, 'NEUTRAL', false])]
+    public function test_each_update_requires_the_matching_price_move_before_accumulating_activity(int $back, int $lay, float $odds, float $layOdds, int $b, int $l, string $direction, bool $mixed): void
+    {
+        $state = Pressure::observe($this->quote(['backSize' => $back, 'laySize' => $lay, 'backOdds' => $odds, 'layOdds' => $layOdds]), $this->baseline(), $this->race(), self::START - 499, $this->feed());
+        $total = Pressure::summary($state, $this->race(), self::START - 499, $this->feed())['total'];
+        $this->assertSame((float) $b, $total['back_activity']);
+        $this->assertSame((float) $l, $total['lay_activity']);
+        $this->assertSame($direction, $total['direction']);
+        $this->assertSame($mixed, $total['mixed']);
+        if ($b + $l > 0 && ! $mixed) {
+            $this->assertEqualsWithDelta(100 * ($b - $l) / ($b + $l), $total['net'], 0.00001);
+        } else {
+            $this->assertNull($total['net']);
+            $this->assertNull($total['back_percent']);
+            $this->assertNull($total['lay_percent']);
+        }
+    }
+
+    #[TestWith([2.0, 1.99, 2.02])]
+    #[TestWith([20.0, 19.5, 20.5])]
+    public function test_activity_is_a_liquidity_amount_and_is_not_scaled_by_odds_or_the_size_of_the_price_move(float $initial, float $current, float $layOdds): void
+    {
+        $quote = $this->quote(['backOdds' => $initial, 'layOdds' => $layOdds]);
+        $state = Pressure::observe($quote, [], $this->race(), self::START - 500, $this->feed());
+        $state = Pressure::observe(array_replace($quote, ['backOdds' => $current, 'backSize' => 9000]), $state, $this->race(), self::START - 499, $this->feed());
+        $total = Pressure::summary($state, $this->race(), self::START - 499, $this->feed())['total'];
+        $this->assertSame(1000.0, $total['back_activity']);
+        $this->assertSame(0.0, $total['lay_activity']);
+        $this->assertSame(100.0, $total['net']);
+    }
+
+    public function test_additions_are_not_counted_as_consumption_and_zero_denominator_is_not_fabricated(): void
+    {
+        $baseline = $this->baseline();
+        $this->assertNull(Pressure::summary($baseline, $this->race(), self::START - 500, $this->feed())['total']['back_activity']);
+        $state = Pressure::observe($this->quote(['backSize' => 11000, 'laySize' => 12000]), $baseline, $this->race(), self::START - 499, $this->feed());
+        $result = Pressure::summary($state, $this->race(), self::START - 499, $this->feed())['total'];
+        $this->assertSame(1000.0, $result['back_added']);
+        $this->assertSame(2000.0, $result['lay_added']);
+        $this->assertSame(0.0, $result['back_activity']);
+        $this->assertSame(0.0, $result['lay_activity']);
+        $this->assertNull($result['net']);
+        $this->assertNull($result['back_percent']);
+        $this->assertSame('NEUTRAL', $result['direction']);
+    }
+
+    public function test_monitoring_starts_at_ten_minutes_and_freezes_at_the_scheduled_start(): void
+    {
+        $this->assertSame([], Pressure::observe($this->quote(), [], $this->race(), self::START - 601, $this->feed()));
+        $state = $this->baseline(600);
+        $state = Pressure::observe($this->quote(['backSize' => 9000, 'backOdds' => 1.99]), $state, $this->race(), self::START - 599, $this->feed());
+        $this->assertSame($state, Pressure::observe($this->quote(['backSize' => 0]), $state, $this->race(), self::START, $this->feed()));
+        $result = Pressure::summary($state, $this->race(), self::START + 100, []);
+        $this->assertSame('stopped', $result['status']);
+        $this->assertFalse($result['monitoring']);
+        $this->assertSame(1000.0, $result['total']['back_activity']);
+    }
+
+    public function test_final_five_minute_totals_do_not_assign_an_interval_crossing_the_boundary(): void
+    {
+        $state = $this->baseline(310);
+        $state = Pressure::observe($this->quote(['backSize' => 9000, 'backOdds' => 1.99, 'layOdds' => 2.00]), $state, $this->race(), self::START - 299, $this->feed());
+        $state = Pressure::observe($this->quote(['backSize' => 8500, 'laySize' => 9900, 'backOdds' => 1.98, 'layOdds' => 2.01]), $state, $this->race(), self::START - 298, $this->feed());
+        $result = Pressure::summary($state, $this->race(), self::START - 298, $this->feed());
+        $this->assertTrue($result['final_five']);
+        $this->assertSame(1500.0, $result['total']['back_activity']);
+        $this->assertSame(500.0, $result['last_five']['back_activity']);
+        $this->assertSame(100.0, $result['last_five']['lay_activity']);
+    }
+
+    public function test_rest_duplicate_out_of_order_and_late_backlog_updates_do_not_inflate_totals(): void
+    {
+        $state = $this->baseline();
+        $rest = $this->quote(['backSize' => 1]);
+        unset($rest['liquidity_session']);
+        $this->assertSame($state, Pressure::observe($rest, $state, $this->race(), self::START - 499, $this->feed()));
+        $this->assertSame($state, Pressure::observe($this->quote(['backSize' => 1]), $state, $this->race(), self::START - 500, $this->feed()));
+        $this->assertSame($state, Pressure::observe($this->quote(['backSize' => 1, '_observed_at' => self::START - 501]), $state, $this->race(), self::START - 499, $this->feed()));
+        $this->assertSame($state, Pressure::observe($this->quote(['backSize' => 1, '_observed_at' => self::START - 500]), $state, $this->race(), self::START - 400, $this->feed()));
+    }
+
+    #[TestWith(['session'])]
+    #[TestWith(['gap'])]
+    #[TestWith(['members'])]
+    #[TestWith(['identity'])]
+    public function test_reconnect_gaps_membership_and_selection_changes_require_a_new_baseline(string $change): void
+    {
+        $quote = $this->quote(['backSize' => 1]);
+        $feed = $this->feed();
+        $now = self::START - 499;
+        if ($change === 'session') {
+            $quote['liquidity_session'] = $feed['session'] = 11;
+        } elseif ($change === 'gap') {
+            $now = self::START - 400;
+        } elseif ($change === 'members') {
+            $quote['liquidity_book'] = 'new-members';
+        } else {
+            $quote['runnerId'] = 2;
+        }
+        $state = Pressure::observe($quote, $this->baseline(), $this->race(), $now, $feed);
+        $this->assertNull(Pressure::summary($state, $this->race(), $now, $feed)['total']['back_activity']);
+    }
+
+    public function test_invalid_suspended_and_stale_data_is_not_presented_as_a_zero_signal(): void
+    {
+        $baseline = $this->baseline();
+        $this->assertSame([], Pressure::observe($this->quote(['backSize' => -1]), $baseline, $this->race(), self::START - 499, $this->feed()));
+        $this->assertSame([], Pressure::observe($this->quote(), $baseline, $this->race(), self::START - 499, ['state' => 'stale']));
+        $state = Pressure::observe($this->quote(['backSize' => 9000]), $baseline, $this->race(), self::START - 499, $this->feed());
+        $result = Pressure::summary($state, $this->race(), self::START - 400, $this->feed());
+        $this->assertSame('stale', $result['status']);
+        $this->assertNull($result['total']['back_activity']);
+        $this->assertNull($result['total']['net']);
+    }
+
+    public function test_coalesced_websocket_observations_keep_both_additions_and_reductions(): void
+    {
+        $quote = $this->quote(['_odds_updates' => [
+            ['observed_at' => self::START - 499, 'backSize' => 9000, 'backOdds' => 1.99],
+            ['observed_at' => self::START - 498, 'backSize' => 11000, 'backOdds' => 2.01],
+            ['observed_at' => self::START - 497, 'backSize' => 8000, 'backOdds' => 1.98],
+        ]]);
+        $state = Pressure::observe($quote, $this->baseline(), $this->race(), self::START - 497, $this->feed());
+        $total = Pressure::summary($state, $this->race(), self::START - 497, $this->feed())['total'];
+        $this->assertSame(4000.0, $total['back_activity']);
+        $this->assertSame(2000.0, $total['back_added']);
+    }
+
+    public function test_state_and_broadcast_payloads_remain_bounded_without_leaking_the_comparison_state(): void
+    {
+        $state = $this->baseline(600);
+        for ($second = 1; $second < 600; $second++) {
+            $state = Pressure::observe($this->quote(['backSize' => 10000 - $second, 'backOdds' => 2.0 - $second / 10000]), $state, $this->race(), self::START - 600 + $second, $this->feed());
+        }
+        $this->assertLessThan(1200, strlen(json_encode($state)));
+        config(['cache.stores.redis.driver' => 'array']);
+        Cache::purge('redis');
+        $race = $this->race();
+        $race['timestamp'] = time() + 60;
+        $state['start'] = $race['timestamp'];
+        $state['at'] = microtime(true);
+        Cache::store('redis')->put('Betfair:racing:connection', ['state' => 'connected', 'at' => time(), 'session' => 10]);
+        Cache::store('redis')->put('Betfair:racing:feed:horse_prematch', ['state' => 'live', 'at' => time()]);
+        $race['markets']['1.123_WIN'] = array_fill(0, 20, $this->quote() + ['_estimated_pressure' => $state]);
+        foreach (app(HorseRacingOddsStream::class)->packets($race) as $packet) {
+            $this->assertLessThan(9000, strlen(json_encode($packet)));
+            foreach ($packet['runners'] as $runner) {
+                $this->assertArrayNotHasKey('_estimated_pressure', $runner);
+                $this->assertSame(599.0, $runner['estimated_pressure']['total']['back_activity']);
+            }
+        }
+    }
+}
