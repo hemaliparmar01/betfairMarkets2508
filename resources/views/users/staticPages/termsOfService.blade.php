@@ -24,7 +24,7 @@
         </div>
         <div class="tos-info-card [background:linear-gradient(135deg,_var(--surface-panel),_var(--surface-hover))] [border-left:4px_solid_var(--border-primary)] [border-radius:0_12px_12px_0] [padding:14px_18px] [margin:12px_0_16px] [transition:0.3s] dark:[background:linear-gradient(135deg,_rgb(var(--surface-soft)),_rgb(var(--surface-soft)))] dark:[border-left-color:rgb(var(--border))] [&_p]:[margin-bottom:4px]! [&_p]:[font-size:13px]! [&_.label]:[font-size:10px] [&_.label]:[font-weight:700] [&_.label]:[text-transform:uppercase] [&_.label]:[color:rgb(var(--primary))] [&_.label]:[letter-spacing:0.5px] [&_.label]:[margin-bottom:4px] dark:[&_.label]:[color:rgb(var(--primary))]">
             <div class="label">{{ __('🔹 Owner and Operator') }}</div>
-            <p>{{ __('The BF Markets platform is created, owned, and operated by') }} <strong>Digital Analytics Group LLC</strong>.</p>
+            <p>{{ __('The BF Markets platform is created, owned, and operated by') }} <strong>Digital Analytics Group LLC ({{ __('Identification code') }}: 431445108</strong>).</p>
             <p><a href="https://digitalanalyticsgroup.com" target="_blank">https://digitalanalyticsgroup.com</a></p>
         </div>
     </div>
