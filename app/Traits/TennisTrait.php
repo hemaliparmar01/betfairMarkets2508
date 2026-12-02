@@ -6,6 +6,7 @@ use App\Http\Controllers\Users\Tennis\TennisSyncController;
 use App\Models\Favorite;
 use App\Models\PredictionVote;
 use App\Models\TennisMatch;
+use App\Services\MarketActivityLiquidity;
 use App\Services\MarketActivityTiming;
 use App\Services\MatchBackup;
 use Carbon\Carbon;
@@ -95,13 +96,25 @@ trait TennisTrait
         });
         $page = max(1, (int) request()->input('page', 1));
         $perPage = min(1000, max(1, (int) request()->input('per_page', 20)));
-        $offset = ($page - 1) * $perPage;
-        $this->tennisHasMore = $offset + $perPage < count($matches);
-        $this->tennisNextPage = $this->tennisHasMore ? $page + 1 : null;
-        $matches = array_slice($matches, $offset, $perPage);
+        if ($prematchOnly) {
+            $perPage = min(100, $perPage);
+            $selection = MarketActivityLiquidity::paginateMatches($matches, $page, $perPage, false);
+            $this->tennisHasMore = $selection['has_more'];
+            $this->tennisNextPage = $selection['next_page'];
+            $matches = $selection['matches'];
+        } else {
+            $offset = ($page - 1) * $perPage;
+            $this->tennisHasMore = $offset + $perPage < count($matches);
+            $this->tennisNextPage = $this->tennisHasMore ? $page + 1 : null;
+            $matches = array_slice($matches, $offset, $perPage);
+        }
         $pageMatches = $index === null ? $visibleMatches : getInRedis(
             'Tennis:matches', readOnly: true, matchKeys: array_column($matches, 'unique_key'), snapshot: $index,
         );
+        if ($prematchOnly) {
+            $pageMatches = MarketActivityLiquidity::selectedRecords($pageMatches ?? [], $matches);
+            $matches = array_values($pageMatches);
+        }
         if ($index !== null) {
             $matches = array_values(array_filter(array_map(static fn (array $entry): ?array => $pageMatches[$entry['unique_key']] ?? null, $matches)));
         }
@@ -294,7 +307,7 @@ trait TennisTrait
         $groups = $this->getTennisMatches($matchesById, prematchOnly: true);
         $this->marketActivityHasMore = $this->tennisHasMore;
         $this->marketActivityNextPage = $this->tennisNextPage;
-        $marketType = request()->filled('market_name') ? request()->input('market_name') : null;
+        $marketType = request()->filled('market_name') && request()->input('market_name') !== 'active' ? request()->input('market_name') : null;
         $filter = request()->input('type');
         $rows = [];
         foreach ($groups as $group) {

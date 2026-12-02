@@ -4,6 +4,7 @@ use App\Http\Controllers\Users\Football\FootballController;
 use App\Http\Controllers\Users\Football\FootballSyncController;
 use App\Services\BasketballMatchCache;
 use App\Services\FootballMatchCache;
+use App\Services\MarketActivityLiquidity;
 use App\Services\MatchBackup;
 use App\Services\MatchRecordCache;
 use App\Services\SportsMatchCache;
@@ -105,9 +106,10 @@ if (! function_exists('updateOddsMonitoring')) {
      *
      * @param  array<string, mixed>  $quote
      * @param  array<string, mixed>  $previous
+     * @param  array{state?: string, session?: float|int, feed?: string, same_members?: bool}  $continuity
      * @return array<string, mixed>
      */
-    function updateOddsMonitoring(array $quote, array $previous, float $now, bool $canStart = true): array
+    function updateOddsMonitoring(array $quote, array $previous, float $now, bool $canStart = true, array $continuity = []): array
     {
         foreach (['marketId', 'marketType', 'runnerId', 'handicap'] as $identity) {
             if (isset($quote[$identity], $previous[$identity]) && (string) $quote[$identity] !== (string) $previous[$identity]) {
@@ -131,7 +133,7 @@ if (! function_exists('updateOddsMonitoring')) {
                 if ($index === $lastUpdate) {
                     $now = $observedAt;
                 } else {
-                    $previous = updateOddsMonitoring(array_replace($quote, $update), $previous, $observedAt, $canStart);
+                    $previous = updateOddsMonitoring(array_replace($quote, $update), $previous, $observedAt, $canStart, $continuity);
                 }
             }
         }
@@ -181,7 +183,16 @@ if (! function_exists('updateOddsMonitoring')) {
 
         if (array_key_exists('backSize', $quote) || array_key_exists('laySize', $quote)) {
             if (! array_key_exists('liquidity_session', $quote)) {
-                unset($runner['liquidity_session'], $runner['liquidity_feed']);
+                $sameBook = ($continuity['state'] ?? null) === 'live' && ($continuity['same_members'] ?? false)
+                    && ! empty($previous['liquidity_session'])
+                    && (float) $previous['liquidity_session'] === (float) ($continuity['session'] ?? 0)
+                    && ($previous['liquidity_feed'] ?? null) === ($continuity['feed'] ?? null)
+                    && ($quote['market_status'] ?? 'OPEN') === ($previous['market_status'] ?? 'OPEN')
+                    && array_all(['backOdds', 'layOdds', 'backSize', 'laySize'], static fn (string $field): bool => is_numeric($quote[$field] ?? null) && is_numeric($previous[$field] ?? null)
+                        && is_finite((float) $quote[$field]) && (float) $quote[$field] === (float) $previous[$field]);
+                if (! $sameBook) {
+                    unset($runner['liquidity_session'], $runner['liquidity_feed']);
+                }
             }
             $backSize = $runner['backSize'] ?? null;
             $laySize = $runner['laySize'] ?? null;
@@ -324,15 +335,11 @@ if (! function_exists('prepareMatchOddsMonitoring')) {
                 $back += max(0, (float) $laySize);
                 $lay += max(0, (float) $backSize);
                 $updatedAt = (float) ($runner['liquidity_updated_at'] ?? 0);
-                $expiresAt = $updatedAt + 75;
-                if (! empty($runner['liquidity_session'])) {
-                    $feed = $runner['liquidity_feed'] ?? (($match['result_status'] ?? '') === 'Live' ? 'live' : 'prematch');
-                    $health = $feedHealth[$feed] ??= racingFeedHealth($feed);
-                    $stale = $stale || $updatedAt <= 0 || $health['state'] !== 'live' || (float) $runner['liquidity_session'] !== (float) ($health['session'] ?? 0);
-                    $expiresAt = (float) ($health['checked_at'] ?? 0) + 75;
-                } else {
-                    $stale = $stale || $updatedAt <= 0 || $now - $updatedAt > 75;
-                }
+                $freshness = MarketActivityLiquidity::freshness(
+                    $runner, $now, $feedHealth, ($match['result_status'] ?? '') === 'Live' ? 'live' : 'prematch'
+                );
+                $stale = $stale || $freshness['stale'];
+                $expiresAt = $freshness['expires_at'];
                 $lastUpdate = $lastUpdate === null ? $updatedAt : max($lastUpdate, $updatedAt);
                 $freshUntil = $freshUntil === null ? $expiresAt : min($freshUntil, $expiresAt);
                 $references = [];
@@ -1151,7 +1158,7 @@ if (! function_exists('storeInRedis')) {
             unset($data);
         }
         if ($indexed) {
-            $index = ['format' => 3, 'market_activity' => 1, 'statistics_schedule' => 2, 'matches' => [], 'positions' => [], 'ids' => [], 'orders' => []];
+            $index = ['format' => 3, 'market_activity' => 1, 'market_activity_liquidity' => 1, 'statistics_schedule' => 2, 'matches' => [], 'positions' => [], 'ids' => [], 'orders' => []];
             $fields = array_flip(['unique_key', 'sportsApiPro_match_id', 'betfair_match_id', 'timestamp', 'result_status', 'minutes_status', 'current_period_start_timestamp', 'added_time', 'tournament', 'tournament_country', 'tournament_id', 'tournament_logo', 'country_id', 'internal_backup', 'provider_lifecycle', 'pinnacle_drop_triggered', 'pinnacle_market_shock_detected_at']);
             $visibleFields = array_flip(['unique_key', 'team1', 'team2', 'home_team_id', 'away_team_id', 'home_team_logo', 'away_team_logo', 'betfair_match_id', 'sportsApiPro_match_id', 'timestamp', 'result_status', 'minutes_status', 'current_period_start_timestamp', 'added_time', 'home_score', 'away_score', 'timeline', 'live_stats', 'live_stats_meta', 'statistics_periods', 'prematch_statistics', 'statistics_requests', 'predictions']);
             $controller = app(FootballController::class);
@@ -1171,7 +1178,7 @@ if (! function_exists('storeInRedis')) {
                 if ($stream) {
                     [$offset, $length] = $row;
                     if ($replace && ! isset($data[$matchKey]) && ($previousIndex['statistics_schedule'] ?? null) === 2
-                        && isset($previousIndex['matches'][$matchKey]['_market_activity'])) {
+                        && isset($previousIndex['matches'][$matchKey]['_market_activity'], $previousIndex['matches'][$matchKey]['_market_activity_books'])) {
                         $entry = $previousIndex['matches'][$matchKey];
                         $serialized .= ($number++ > 0 ? ',' : '').($isList ? '' : json_encode((string) $matchKey).':');
                         $index['positions'][$matchKey] = [strlen($serialized), $length];
@@ -1225,6 +1232,7 @@ if (! function_exists('storeInRedis')) {
                     }
                 }
                 $entry['_market_activity'] ??= prepareMatchOddsMonitoring($match, marketActivitySummary: true);
+                $entry['_market_activity_books'] ??= MarketActivityLiquidity::summaries($match);
                 if (! $reused || ($previousIndex['statistics_schedule'] ?? null) !== 2) {
                     if (! empty($match['statistics_requests'])) {
                         $nextDue = PHP_FLOAT_MAX;
@@ -1251,7 +1259,8 @@ if (! function_exists('storeInRedis')) {
             $serialized .= $isList ? ']' : '}';
             $index['length'] = strlen($serialized);
             $index['content_version'] = hash('xxh3', $serialized);
-            if (($previousIndex['market_activity'] ?? null) === $index['market_activity'] && ($previousIndex['statistics_schedule'] ?? null) === $index['statistics_schedule']
+            if ($expectedSnapshot === null && ($previousIndex['market_activity_liquidity'] ?? null) === 1
+                && ($previousIndex['market_activity'] ?? null) === $index['market_activity'] && ($previousIndex['statistics_schedule'] ?? null) === $index['statistics_schedule']
                 && ($previousIndex['content_version'] ?? null) === $index['content_version']) {
                 $extended = Redis::eval('if redis.call("GETRANGE", KEYS[1], -66, -1) == ARGV[1] then redis.call("EXPIRE", KEYS[1], ARGV[2]); redis.call("EXPIRE", KEYS[2], ARGV[2]); return 1 end; return 0', 2, $cacheKey, $cacheKey.':fixtures', $previousIndex['marker'], $ttlMinutes * 60);
                 if ($extended) {

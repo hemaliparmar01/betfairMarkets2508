@@ -38,6 +38,8 @@ class FootballController extends Controller
     /** @param array{alerts: list<array<string, mixed>>, signals?: list<array<string, mixed>>}|null $pinnacleSnapshot */
     public function marketActivity(?array $pinnacleSnapshot = null, bool $currentPinnacleQuote = false, bool $localQuotesOnly = false): View|JsonResponse|Response|array
     {
+        $marketActivityView = view()->exists('users.sports.Football.marketActivity')
+            ? 'users.sports.Football.marketActivity' : 'users.sports.football.marketActivity';
         $capture = $pinnacleSnapshot !== null;
         $checkAuthAndSubscription = $capture ? null : checkAuthAndSubscription();
         if (! $capture && ! $checkAuthAndSubscription['display_odds']) {
@@ -49,7 +51,7 @@ class FootballController extends Controller
                 ], 403);
             }
 
-            return view('users.sports.football.marketActivity', compact('checkAuthAndSubscription'));
+            return view($marketActivityView, compact('checkAuthAndSubscription'));
         }
 
         if ($capture || request()->routeIs('football.pinnacle-odds')) {
@@ -770,7 +772,7 @@ class FootballController extends Controller
 
             $pinnacleLeagueOptions = app(AlertService::class)->pinnacleMonitorLeagueOptions();
 
-            return view('users.sports.football.marketActivity', compact('pinnacleSport', 'pinnacleSportCounts', 'pinnacleLeagueOptions', 'pinnacleAlerts', 'pinnacleFeedConnected', 'pinnacleFeeds', 'pinnacleArchive', 'pinnacleArchiveHasMore', 'pinnacleArchiveCursor', 'pinnacleArchiveStart', 'pinnacleArchiveEnd', 'pinnacleArchiveStats'));
+            return view($marketActivityView, compact('pinnacleSport', 'pinnacleSportCounts', 'pinnacleLeagueOptions', 'pinnacleAlerts', 'pinnacleFeedConnected', 'pinnacleFeeds', 'pinnacleArchive', 'pinnacleArchiveHasMore', 'pinnacleArchiveCursor', 'pinnacleArchiveStart', 'pinnacleArchiveEnd', 'pinnacleArchiveStats'));
         }
 
         $marketActivites = $this->getMarketActivites();
@@ -800,8 +802,9 @@ class FootballController extends Controller
                 }
             }
             $response = response()->json([
+                'feed' => racingFeedHealth('prematch'),
                 'data' => $marketActivites,
-                'html' => view('users.sports.football.marketActivity', compact('marketActivites', 'hasMore', 'nextPage', 'checkAuthAndSubscription', 'marketRowsOnly', 'compactMarketRows', 'marketRowOrder'))->fragment('footballMarketRows'),
+                'html' => view($marketActivityView, compact('marketActivites', 'hasMore', 'nextPage', 'checkAuthAndSubscription', 'marketRowsOnly', 'compactMarketRows', 'marketRowOrder'))->fragment('footballMarketRows'),
                 'has_more' => $hasMore,
                 'next_page' => $nextPage,
             ] + ($compactMarketRows ? ['order' => $marketRowOrder, 'versions' => (object) $marketRowVersions, 'server_time' => time()] : []));
@@ -810,7 +813,7 @@ class FootballController extends Controller
             }
             $response->headers->set('Cache-Control', 'private, no-store');
         } else {
-            $response = response()->view('users.sports.football.marketActivity', compact('marketActivites', 'hasMore', 'nextPage', 'checkAuthAndSubscription', 'marketRowVersions'));
+            $response = response()->view($marketActivityView, compact('marketActivites', 'hasMore', 'nextPage', 'checkAuthAndSubscription', 'marketRowVersions'));
         }
 
         $response->setVary('Accept-Encoding', false);

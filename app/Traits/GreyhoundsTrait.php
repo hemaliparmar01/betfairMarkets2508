@@ -5,6 +5,7 @@ namespace App\Traits;
 use App\Models\Favorite;
 use App\Models\GreyhoundsMatch;
 use App\Models\PredictionVote;
+use App\Services\MarketActivityLiquidity;
 use App\Services\MatchBackup;
 use Carbon\Carbon;
 
@@ -76,12 +77,26 @@ trait GreyhoundsTrait
             ?: strcmp((string) $first['betfair_match_id'], (string) $second['betfair_match_id']));
         $page = max(1, request()->integer('page', 1));
         $perPage = min(1000, max(1, request()->integer('per_page', 20)));
-        $offset = ($page - 1) * $perPage;
-        $this->greyhoundsHasMore = $offset + $perPage < count($matches);
-        $this->greyhoundsNextPage = $this->greyhoundsHasMore ? $page + 1 : null;
-        $matches = array_slice($matches, $offset, $perPage);
+        if ($prematchOnly) {
+            $perPage = min(100, $perPage);
+            $selection = MarketActivityLiquidity::paginateMatches($matches, $page, $perPage, true);
+            $this->greyhoundsHasMore = $selection['has_more'];
+            $this->greyhoundsNextPage = $selection['next_page'];
+            $matches = $selection['matches'];
+        } else {
+            $offset = ($page - 1) * $perPage;
+            $this->greyhoundsHasMore = $offset + $perPage < count($matches);
+            $this->greyhoundsNextPage = $this->greyhoundsHasMore ? $page + 1 : null;
+            $matches = array_slice($matches, $offset, $perPage);
+        }
+        if ($prematchOnly && $index === null) {
+            $matches = array_values(MarketActivityLiquidity::selectedRecords(array_column($matches, null, 'unique_key'), $matches));
+        }
         if ($index !== null) {
             $pageMatches = getInRedis('Greyhounds:matches', readOnly: true, matchKeys: array_column($matches, 'unique_key'), snapshot: $index);
+            if ($prematchOnly) {
+                $pageMatches = MarketActivityLiquidity::selectedRecords($pageMatches ?? [], $matches);
+            }
             $matches = array_values(array_filter(array_map(static fn (array $entry): ?array => isset($pageMatches[$entry['unique_key']])
                 ? prepareMatchOddsMonitoring(array_replace($pageMatches[$entry['unique_key']], array_intersect_key($entry, ['details_available' => true, 'country' => true])), true) : null, $matches)));
         }

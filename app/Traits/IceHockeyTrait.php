@@ -5,6 +5,7 @@ namespace App\Traits;
 use App\Models\Favorite;
 use App\Models\IceHockeyMatch;
 use App\Models\PredictionVote;
+use App\Services\MarketActivityLiquidity;
 use App\Services\MarketActivityTiming;
 use App\Services\MatchBackup;
 use Carbon\Carbon;
@@ -83,14 +84,31 @@ trait IceHockeyTrait
         });
         $page = max(1, (int) request()->input('page', 1));
         $perPage = min(1000, max(1, (int) request()->input('per_page', 20)));
-        $offset = ($page - 1) * $perPage;
-        $this->icehockeyHasMore = $offset + $perPage < count($matches);
-        $this->icehockeyNextPage = $this->icehockeyHasMore ? $page + 1 : null;
-        $matches = array_slice($matches, $offset, $perPage);
+        if ($prematchOnly) {
+            $perPage = min(100, $perPage);
+            $selection = MarketActivityLiquidity::paginateMatches($matches, $page, $perPage, false);
+            $this->icehockeyHasMore = $selection['has_more'];
+            $this->icehockeyNextPage = $selection['next_page'];
+            $matches = $selection['matches'];
+        } else {
+            $offset = ($page - 1) * $perPage;
+            $this->icehockeyHasMore = $offset + $perPage < count($matches);
+            $this->icehockeyNextPage = $this->icehockeyHasMore ? $page + 1 : null;
+            $matches = array_slice($matches, $offset, $perPage);
+        }
+        if ($prematchOnly && $index === null) {
+            $matches = array_values(MarketActivityLiquidity::selectedRecords(array_column($matches, null, 'unique_key'), $matches));
+        }
         if ($index !== null) {
             $pageMatches = getInRedis('IceHockey:matches', readOnly: true, matchKeys: array_column($matches, 'unique_key'), snapshot: $index);
+            if ($prematchOnly) {
+                $pageMatches = MarketActivityLiquidity::selectedRecords($pageMatches ?? [], $matches);
+            }
             $matches = array_values(array_filter(array_map(static fn (array $entry): ?array => $pageMatches[$entry['unique_key']] ?? null, $matches)));
             $visibleMatches = $pageMatches;
+        }
+        if ($prematchOnly && $index === null) {
+            $visibleMatches = array_column($matches, null, 'unique_key');
         }
         if ($matchesById !== null) {
             $matchesById = array_intersect_key($visibleMatches, array_fill_keys(array_column($matches, 'unique_key'), true));
@@ -288,7 +306,7 @@ trait IceHockeyTrait
         $groups = $this->getIceHockeyMatches($matchesById, prematchOnly: true);
         $this->marketActivityHasMore = $this->icehockeyHasMore;
         $this->marketActivityNextPage = $this->icehockeyNextPage;
-        $marketType = request()->filled('market_name') ? request()->input('market_name') : null;
+        $marketType = request()->filled('market_name') && request()->input('market_name') !== 'active' ? request()->input('market_name') : null;
         $filter = request()->input('type');
         $rows = [];
         foreach ($groups as $group) {

@@ -2,7 +2,12 @@
 
 namespace App\Console\Commands;
 
+use Amp\Websocket\Client\Rfc6455ConnectionFactory;
+use Amp\Websocket\Client\Rfc6455Connector;
+use Amp\Websocket\Client\WebsocketConnection;
 use Amp\Websocket\Client\WebsocketHandshake;
+use Amp\Websocket\PeriodicHeartbeatQueue;
+use Amp\Websocket\WebsocketTimestamp;
 use App\Events\AmericanFootballSportsScoreUpdated;
 use App\Events\BaseballSportsScoreUpdated;
 use App\Events\BasketballSportsScoreUpdated;
@@ -40,6 +45,7 @@ use Throwable;
 
 use function Amp\delay;
 use function Amp\Websocket\Client\connect;
+use function Amp\Websocket\Client\websocketConnector;
 
 class ListenBetfairOdds extends Command
 {
@@ -133,6 +139,9 @@ class ListenBetfairOdds extends Command
             return self::FAILURE;
         }
 
+        websocketConnector(new Rfc6455Connector(
+            connectionFactory: new Rfc6455ConnectionFactory(heartbeatQueue: new PeriodicHeartbeatQueue(heartbeatPeriod: 20))
+        ));
         $backoff = 1;
         $books = ['live' => [], 'prematch' => [], 'greyhounds' => [], 'horse_prematch' => []];
         $pendingChanges = ['live' => [], 'prematch' => [], 'greyhounds' => [], 'horse_prematch' => []];
@@ -140,6 +149,7 @@ class ListenBetfairOdds extends Command
         while (true) {
             $socket = null;
             $flushTimer = null;
+            $transportTimer = null;
             $nextFlushAt = 0.0;
             $connectedAt = null;
 
@@ -151,6 +161,7 @@ class ListenBetfairOdds extends Command
                 $connectedAt = microtime(true);
                 $this->connectionStartedAt = $connectedAt;
                 $this->lastHealthHeartbeat = 0;
+                $transportTimer = EventLoop::repeat(5, fn () => $this->recordSocketHealth($socket));
                 $books = ['live' => [], 'prematch' => [], 'greyhounds' => [], 'horse_prematch' => []];
                 $this->feedSequences = [];
                 $snapshotStarted = ['live' => false, 'prematch' => false, 'greyhounds' => false, 'horse_prematch' => false];
@@ -401,6 +412,13 @@ class ListenBetfairOdds extends Command
                     }
                     unset($frame, $message, $changedEvents, $event, $eventDelta, $rows, $row, $race);
                 }
+                $close = $socket->getCloseInfo();
+                Log::warning('Betfair Odds WebSocket closed', [
+                    'code' => $close->getCode(), 'reason' => mb_substr($close->getReason(), 0, 250),
+                    'by_peer' => $close->isByPeer(), 'connected_seconds' => round(microtime(true) - $connectedAt, 1),
+                    'last_read_at' => $socket->getTimestamp(WebsocketTimestamp::LastRead),
+                ]);
+                $this->warn('Betfair WebSocket closed with code '.$close->getCode().'; reconnecting.');
             } catch (Throwable $e) {
                 $isDuplicateConnection = str_contains($e->getMessage(), 'duplicate WebSocket connection');
                 $isAddonInactive = $e->getMessage() === 'Betfair WebSocket add-on is inactive.';
@@ -415,6 +433,9 @@ class ListenBetfairOdds extends Command
                 ]);
                 $this->error('Betfair Odds WebSocket disconnected: '.$e->getMessage());
             } finally {
+                if ($transportTimer !== null) {
+                    EventLoop::cancel($transportTimer);
+                }
                 Cache::store('redis')->put('Betfair:racing:connection', ['state' => 'disconnected', 'at' => time()], 86400);
                 if ($flushTimer !== null) {
                     EventLoop::cancel($flushTimer);
@@ -447,22 +468,48 @@ class ListenBetfairOdds extends Command
         }
     }
 
+    private function recordSocketHealth(WebsocketConnection $socket): void
+    {
+        try {
+            if ($socket->isClosed()) {
+                return;
+            }
+            $lastRead = $socket->getTimestamp(WebsocketTimestamp::LastRead);
+            if ($lastRead <= 0 || microtime(true) - $lastRead > 75) {
+                return;
+            }
+            $this->recordConnectionHeartbeat($lastRead);
+        } catch (Throwable $error) {
+            Log::warning('Betfair transport health check failed; receiver remains active.', ['exception' => $error::class]);
+        }
+    }
+
+    private function recordConnectionHeartbeat(float $receivedAt): void
+    {
+        if ($this->ingestionBackpressured || $receivedAt - $this->lastHealthHeartbeat < 5) {
+            return;
+        }
+        Cache::store('redis')->put('Betfair:racing:connection', ['state' => 'connected', 'at' => (int) $receivedAt, 'session' => $this->connectionStartedAt], 86400);
+        $this->lastHealthHeartbeat = $receivedAt;
+    }
+
     /** @param array<string, mixed> $frame */
     private function recordRacingFeedHealth(array $frame): bool
     {
+        $this->recordConnectionHeartbeat(microtime(true));
         $feed = $frame['feed'] ?? null;
         $type = $frame['type'] ?? '';
         if ($feed !== null && in_array($type, ['snapshot', 'delta', 'update'], true) && isset($frame['meta']['seq'])) {
             $previous = $this->feedSequences[$feed] ?? null;
             $sequence = [(int) $frame['meta']['seq'], (int) ($frame['meta']['delta_seq'] ?? ($type === 'update' && (int) $frame['meta']['seq'] === ($previous[0] ?? null) ? $previous[1] : 0))];
             if ($previous !== null && ($sequence < $previous || ($sequence === $previous && $type !== 'snapshot' && isset($frame['meta']['delta_seq'])))) {
+                if ($sequence === $previous && array_key_exists('stale', $frame['meta']) && in_array($feed, ['live', 'prematch', 'greyhounds', 'horse_prematch'], true)) {
+                    Cache::store('redis')->put('Betfair:racing:feed:'.$feed, ['state' => $frame['meta']['stale'] ? 'stale' : 'live', 'at' => time()], 86400);
+                }
+
                 return false;
             }
             $this->feedSequences[$feed] = $sequence;
-        }
-        if (microtime(true) - $this->lastHealthHeartbeat >= 5) {
-            Cache::store('redis')->put('Betfair:racing:connection', ['state' => 'connected', 'at' => time(), 'session' => $this->connectionStartedAt], 86400);
-            $this->lastHealthHeartbeat = microtime(true);
         }
         if (! in_array($feed, ['live', 'prematch', 'greyhounds', 'horse_prematch'], true)) {
             return true;

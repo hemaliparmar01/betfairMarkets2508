@@ -1366,6 +1366,7 @@ trait FootballTrait
         $marketFilter = request()->input('market_name', 'active');
         $candidates = [];
         $rowCount = 0;
+        $liquidityFeedHealth = [];
         foreach ($getData as $key => $match) {
             $status = $match['result_status'] ?? null;
             if ($status === 'Finished' || MatchBackup::isHidden($match, 'football', $now)) {
@@ -1380,7 +1381,11 @@ trait FootballTrait
                 continue;
             }
             $markets = [];
+            $books = $match['_market_activity_books'] ?? ($index === null ? MarketActivityLiquidity::summaries($match) : null);
             foreach ($marketTypes as $marketKey => $marketType) {
+                if ($books !== null && (! isset($books[$marketKey]) || ! MarketActivityLiquidity::visibleSummary($books[$marketKey], $liquidityFeedHealth))) {
+                    continue;
+                }
                 $name = $marketNames[$marketType ?? ''] ?? strtolower((string) ($marketType ?? $marketKey));
                 if ($marketFilter === 'active' || $marketFilter === $name) {
                     $markets[$marketKey] = $name;

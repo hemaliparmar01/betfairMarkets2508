@@ -1766,6 +1766,7 @@ class FootballSyncController extends Controller
         $getExistingRecords = $targeted ? $this->betfairSnapshotMatches($payloads['liveMap'] ?? []) : (getInRedis($cacheKey) ?? []);
         $mainArray = array_filter($getExistingRecords, static fn (array $match): bool => ($match['result_status'] ?? null) === 'Finished');
         $databaseMarkets = [];
+        $continuityHealth = null;
         $databaseLookupKeys = [];
         $payloadLookups = [];
 
@@ -1851,10 +1852,13 @@ class FootballSyncController extends Controller
             $markets = $this->filterSupportedMarkets($payload['markets']);
             $tempMarketArray = [];
             $marketLiquidity = [];
+            $incomingMembers = [];
+            $sameMembers = [];
             $now = time();
 
             foreach ($markets as $market) {
                 $liquidityKey = $market['marketId'].'_'.$market['marketType'];
+                $incomingMembers[$liquidityKey][] = json_encode([(string) ($market['runnerId'] ?? $market['runner'] ?? ''), (float) ($market['handicap'] ?? 0)], JSON_THROW_ON_ERROR);
                 $marketLiquidity[$liquidityKey] = ($marketLiquidity[$liquidityKey] ?? 0)
                     + (float) ($market['backSize'] ?? 0)
                     + (float) ($market['laySize'] ?? 0);
@@ -1908,7 +1912,21 @@ class FootballSyncController extends Controller
                 }
 
                 $previousMarket = prepareOddsMonitoring($previousMarket);
-                $market = updateOddsMonitoring($market, $previousMarket, $now);
+                $continuity = [];
+                if (! empty($previousMarket['liquidity_session'])) {
+                    if (! array_key_exists($marketKey, $sameMembers)) {
+                        $oldMembers = array_map(static fn (array $row): string => json_encode([
+                            (string) ($row['runnerId'] ?? $row['runner'] ?? ''), (float) ($row['handicap'] ?? 0),
+                        ], JSON_THROW_ON_ERROR), array_values($getSingleRecords['markets'][$marketKey] ?? []));
+                        sort($oldMembers, SORT_STRING);
+                        sort($incomingMembers[$marketKey], SORT_STRING);
+                        $sameMembers[$marketKey] = $oldMembers === $incomingMembers[$marketKey];
+                    }
+                    $feed = $isLiveApi ? 'live' : 'prematch';
+                    $continuityHealth ??= racingFeedHealth($feed);
+                    $continuity = $continuityHealth + ['feed' => $feed, 'same_members' => $sameMembers[$marketKey]];
+                }
+                $market = updateOddsMonitoring($market, $previousMarket, $now, continuity: $continuity);
                 $previousBackOdds = $market['previousBackOdds'];
                 $currentOdds = $market['currentBackOdds'];
                 $initialBackOdds = (float) ($market['initialBackOdds'] ?? 0);

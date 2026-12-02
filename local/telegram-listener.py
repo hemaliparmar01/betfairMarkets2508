@@ -148,6 +148,7 @@ async def main():
         def submit():
             request = urllib.request.Request(os.environ['BF_SOURCE_URL'], data=payload,
                         headers={'Content-Type': 'application/json', 'Accept': 'application/json',
+                                 'User-Agent': 'BFMarketsTelegramSource/1.0',
                                  'X-BF-Source-Secret': os.environ['TELEGRAM_SOURCE_SECRET']})
             with urllib.request.urlopen(request, timeout=15) as response:
                 return response.status

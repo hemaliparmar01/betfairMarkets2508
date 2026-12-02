@@ -178,4 +178,23 @@ class FootballMatchCacheTest extends TestCase
         $this->assertArrayNotHasKey('match-123', $cache->index()['matches']);
         $this->assertSame('Prematch', getInRedis('Football:matches', readOnly: true, matchIds: [124])['match-124']['result_status']);
     }
+
+    public function test_refreshing_market_index_metadata_does_not_change_record_payload_or_expiry(): void
+    {
+        $cache = $this->migrate();
+        $key = $cache->recordKey('match-123');
+        $before = Redis::get($key);
+        $expires = Redis::eval("return redis.call('PEXPIRETIME', KEYS[1])", 1, $key);
+        $metadata = json_decode(Redis::hget('Football:matches:catalog', 'match-123'), true);
+        unset($metadata['_market_activity_books']);
+        Redis::hset('Football:matches:catalog', 'match-123', json_encode($metadata));
+
+        $this->artisan('football:cache-migrate', ['--refresh-index' => true])->assertSuccessful();
+
+        $after = json_decode(Redis::hget('Football:matches:catalog', 'match-123'), true);
+        $this->assertArrayHasKey('_market_activity_books', $after);
+        $this->assertSame($before, Redis::get($key));
+        $this->assertSame($expires, Redis::eval("return redis.call('PEXPIRETIME', KEYS[1])", 1, $key));
+        $this->assertSame($metadata['_expires_at'], $after['_expires_at']);
+    }
 }

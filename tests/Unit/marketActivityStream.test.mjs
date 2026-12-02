@@ -248,11 +248,11 @@ test('a delayed HTTP response from the previous sport cannot repopulate the new 
     const vm = await import('node:vm');
     const source = readFileSync(new URL('../../resources/views/users/sports/Football/marketActivity.blade.php', import.meta.url), 'utf8');
     const start = source.indexOf('async function reloadMarketActivity(');
-    const end = source.indexOf('async function loadMoreMarketActivity()', start);
+    const end = source.indexOf('async function loadMoreMarketActivity(', start);
     let resolve;
     const pending = new Promise(done => { resolve = done; });
     const received = [];
-    const context = { marketLoading: false, refreshPending: false, resetPending: false, marketLoadPending: false, marketHasMore: false,
+    const context = { events: [], serverNow: () => 100, marketLoading: false, refreshPending: false, resetPending: false, marketLoadPending: false, marketManualLoadPending: false, marketHasMore: false,
         marketSportRevision: 0, marketLoadedPages: 1, marketRowVersions: {}, compactMarketActivity: true,
         document: { hidden: false, getElementById: () => null },
         window: { setTimeout() { return 1; }, clearTimeout() {} }, performance: { now: () => 0 }, AbortController,
@@ -387,4 +387,83 @@ test('the real page filter hides unhealthy rows and closes stale open details', 
     context.events = [valid];
     assert.equal(context.matchesStartWindow(valid, 1000), true);
     context.refreshOpenMarketDetail(); assert.equal(painted, 2);
+});
+
+test('a quiet market keeps the newer HTTP freshness evidence instead of expiring under an older WS overlay', () => {
+    const timer = clock();
+    const stream = createMarketQuoteStream(() => {}, { ...timer, visible: () => true });
+    const book = { ...quote(50), stale: false, active: true, freshUntil: 100 };
+    stream.start();
+    stream.receive({ sent_at: 60, markets: [book] });
+    timer.advance(0);
+    const snapshot = { ...event(), ...book, freshUntil: 200 };
+    const recovered = stream.reconcile([snapshot], 120)[0];
+    assert.equal(recovered.freshUntil, 200);
+    assert.equal(marketHasActiveLiquidity(recovered, 150), true);
+});
+
+test('an old WS removal cannot hide a market that a later HTTP snapshot confirms is active', () => {
+    const timer = clock();
+    const stream = createMarketQuoteStream(() => {}, { ...timer, visible: () => true });
+    stream.start();
+    stream.receive({ sent_at: 60, markets: [{ ...quote(50), removed: true, runners: [] }] });
+    timer.advance(0);
+    const snapshot = { ...event(), ...quote(50), stale: false, active: true, freshUntil: 200 };
+    const recovered = stream.reconcile([snapshot], 120)[0];
+    assert.notEqual(recovered.streamRemoved, true);
+    assert.equal(marketHasActiveLiquidity(recovered, 150), true);
+});
+
+test('a WS change observed after HTTP snapshot start still wins when quote timestamps are equal', () => {
+    const timer = clock();
+    const stream = createMarketQuoteStream(() => {}, { ...timer, visible: () => true });
+    stream.start();
+    const removed = { ...quote(50), removed: true, runners: [] };
+    stream.receive({ sent_at: 130, markets: [removed] });
+    timer.advance(0);
+    const snapshot = { ...event(), ...quote(50), stale: false, active: true, freshUntil: 200 };
+    const result = stream.reconcile([snapshot], 120)[0];
+    assert.equal(result.streamRemoved, true);
+    assert.equal(result.observedAt, 130);
+    assert.equal(result.lastMarketUpdate, 50);
+});
+
+test('newer price observations win even when the HTTP snapshot evaluation is later', () => {
+    const timer = clock();
+    const stream = createMarketQuoteStream(() => {}, { ...timer, visible: () => true });
+    stream.start();
+    stream.receive({ sent_at: 110, markets: [quote(60)] });
+    timer.advance(0);
+    const result = stream.reconcile([{ ...event(), ...quote(50) }], 120)[0];
+    assert.equal(result.lastMarketUpdate, 60);
+});
+
+test('a newer healthy HTTP snapshot recovers a quiet book after a lifecycle removal with a newer synthetic quote timestamp', () => {
+    const timer = clock();
+    const stream = createMarketQuoteStream(() => {}, { ...timer, visible: () => true });
+    stream.start();
+    stream.receive({ sent_at: 110, markets: [{ ...quote(110), removed: true, runners: [] }] });
+    timer.advance(0);
+    const snapshot = { ...event(), ...quote(50), removed: false, stale: false, active: true, freshUntil: 250 };
+    const result = stream.reconcile([snapshot], 120)[0];
+    assert.equal(marketHasActiveLiquidity(result, 150), true);
+    assert.equal(result.lastMarketUpdate, 50);
+});
+
+test('a restored quiet book is accepted over WS after a removal even without a new price observation', () => {
+    const timer = clock();
+    const painted = [];
+    const stream = createMarketQuoteStream(rows => painted.push(rows), { ...timer, visible: () => true });
+    stream.start();
+    stream.receive({ sent_at: 110, markets: [{ ...quote(110), removed: true, runners: [] }] });
+    timer.advance(0);
+    stream.receive({ sent_at: 120, markets: [{ ...quote(50), removed: false, stale: false, active: true, freshUntil: 250 }] });
+    timer.advance(3000);
+    assert.equal(painted.length, 2);
+    const hidden = mergeMarketQuote({ ...event(), stale: false, freshUntil: 175, observedAt: 100 }, painted[0][0]);
+    const restored = mergeMarketQuote(hidden, painted[1][0]);
+    assert.equal(marketHasActiveLiquidity(restored, 150), true);
+    stream.receive({ sent_at: 115, markets: [{ ...quote(115), removed: true, runners: [] }] });
+    timer.advance(3000);
+    assert.equal(painted.length, 2);
 });

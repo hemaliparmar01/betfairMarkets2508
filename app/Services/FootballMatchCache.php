@@ -15,4 +15,15 @@ class FootballMatchCache extends MatchRecordCache
     {
         return self::allowsMarketData($match);
     }
+
+    /** @param array<string, mixed> $match
+     * @return array<string, mixed>
+     */
+    protected function entry(string $key, array $match, string $encoded, int $expires): array
+    {
+        $entry = parent::entry($key, $match, $encoded, $expires);
+        $entry['_market_activity_books'] = MarketActivityLiquidity::summaries($match);
+
+        return $entry;
+    }
 }

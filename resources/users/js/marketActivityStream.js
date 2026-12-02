@@ -17,11 +17,22 @@ export function marketHasActiveLiquidity(event, now = Date.now() / 1000, limits 
 const speeds = [140, 1000, 2000, 3000, 5000, 8000, 10000];
 export const marketStreamKey = market => JSON.stringify([String(market.streamMatchKey ?? market.matchKey), String(market.streamMarketKey ?? market.marketKey)]);
 
+function isOlderMarketObservation(previous, incoming) {
+    const observationsKnown = Number.isFinite(previous.observedAt) && Number.isFinite(incoming.observedAt);
+    if (observationsKnown && (previous.removed || previous.streamRemoved || incoming.removed)
+        && incoming.observedAt !== previous.observedAt) {
+        return incoming.observedAt < previous.observedAt;
+    }
+    return Number(incoming.lastMarketUpdate ?? 0) < Number(previous.lastMarketUpdate ?? 0)
+        || (Number(incoming.lastMarketUpdate ?? 0) === Number(previous.lastMarketUpdate ?? 0)
+            && observationsKnown && incoming.observedAt < previous.observedAt);
+}
+
 // The exchange's available-to-lay money is Back demand, and vice versa.
 export function mergeMarketQuote(event, quote) {
     if (event.locked || event.available === false || marketStreamKey(event) !== marketStreamKey(quote)
-        || Number(quote.lastMarketUpdate ?? 0) < Number(event.lastMarketUpdate ?? 0)) return event;
-    if (quote.removed) return { ...event, streamRemoved: true };
+        || isOlderMarketObservation(event, quote)) return event;
+    if (quote.removed) return { ...event, ...quote, runners: event.runners, streamRemoved: true };
     if (!Array.isArray(quote.runners) || !quote.runners.length) return event;
     const old = new Map(event.runners.map(runner => [String(runner.id ?? runner.name), runner]));
     const runners = quote.runners.map(runner => ({ ...old.get(String(runner.id ?? runner.name)), ...runner }));
@@ -34,7 +45,7 @@ export function mergeMarketQuote(event, quote) {
     const valid = quote.liquidityValid !== false && [favorite.backSize, favorite.laySize].every(value => typeof value === 'number' && Number.isFinite(value) && value >= 0);
     const total = valid ? favorite.backSize + favorite.laySize : 0;
     const backPercent = total > 0 ? favorite.laySize / total * 100 : null;
-    return { ...event, ...quote, runners, favIdx, streamRemoved: false,
+    return { ...event, ...quote, runners, favIdx, removed: false, streamRemoved: false,
         totalBackSize: runners.reduce((sum, runner) => sum + runner.backSize, 0),
         totalLaySize: runners.reduce((sum, runner) => sum + runner.laySize, 0),
         backPercent, layPercent: backPercent === null ? null : 100 - backPercent,
@@ -85,19 +96,22 @@ export function createMarketQuoteStream(apply, {
                     quote = { ...quote, runners: [...book.parts].sort((a, b) => a[0] - b[0]).flatMap(part => part[1]) };
                     fragments.delete(key);
                 }
+                const observedAt = Number(payload.sent_at);
+                if (Number.isFinite(observedAt) && observedAt > 0) quote = { ...quote, observedAt };
                 const previous = latest.get(key);
-                if (previous && (Number(quote.lastMarketUpdate ?? 0) < Number(previous.quote.lastMarketUpdate ?? 0)
-                    || (Number(quote.lastMarketUpdate ?? 0) === Number(previous.quote.lastMarketUpdate ?? 0) && payload.sent_at <= previous.sentAt))) continue;
+                if (previous && (isOlderMarketObservation(previous.quote, quote)
+                    || (payload.sent_at === previous.sentAt && Number(quote.lastMarketUpdate ?? 0) <= Number(previous.quote.lastMarketUpdate ?? 0)))) continue;
                 latest.set(key, { quote, sentAt: payload.sent_at });
                 pending.set(key, quote);
             }
             request();
         },
         // Reconcile an HTTP response without letting an older snapshot overwrite newer WS prices.
-        reconcile(events) {
+        reconcile(events, observedAt = null) {
             return events.map(event => {
+                const snapshot = Number.isFinite(observedAt) && observedAt > 0 ? { ...event, observedAt } : event;
                 const quote = applied.get(marketStreamKey(event));
-                return quote ? mergeMarketQuote(event, quote) : event;
+                return quote ? mergeMarketQuote(snapshot, quote) : snapshot;
             });
         },
         retain(events) {

@@ -18,11 +18,14 @@ use App\Http\Controllers\Users\Cricket\CricketSyncController;
 use App\Http\Controllers\Users\Football\FootballController;
 use App\Http\Controllers\Users\Football\FootballSyncController;
 use App\Http\Controllers\Users\Tennis\TennisSyncController;
+use App\Jobs\DrainBetfairOdds;
 use App\Models\BasketballMatch;
 use App\Models\Favorite;
 use App\Models\FootballMatch;
 use App\Services\BasketballMatchCache;
+use App\Services\BetfairPendingOdds;
 use App\Services\CustomerAuthService;
+use App\Services\FootballMatchCache;
 use App\Services\FootballV6Stats;
 use App\Services\MatchBackup;
 use Database\Factories\CustomerFactory;
@@ -193,7 +196,7 @@ class SportsPipelineTest extends TestCase
                 'data_sync_complete' => true, 'home_score' => 0, 'away_score' => 0,
                 'home_score_data' => ['current' => 0], 'away_score_data' => ['current' => 0],
                 'markets' => ['m_MATCH_ODDS' => [['marketId' => 'm', 'marketType' => 'MATCH_ODDS', 'runnerId' => '1',
-                    'runner' => $status.' Home', 'backOdds' => 2.0, 'backSize' => 100, 'layOdds' => 2.02, 'laySize' => 100]]]];
+                    'runner' => $status.' Home', 'backOdds' => 2.0, 'backSize' => 100, 'layOdds' => 2.02, 'laySize' => 600, 'liquidity_updated_at' => microtime(true)]]]];
         }
         Redis::setex($sport.':matches', 600, json_encode($matches));
         $controller = app('App\\Http\\Controllers\\Users\\'.$sport.'\\'.$sport.'Controller');
@@ -391,6 +394,89 @@ class SportsPipelineTest extends TestCase
         $this->assertSame($cached['basketball-1']['markets'], $after['basketball-1']['markets']);
         $this->assertSame([], array_values(array_filter($queries, static fn (array $query): bool => str_contains($query['query'], 'basketball_markets'))));
         $this->assertSame($beforeMarkets, DB::table('basketball_markets')->orderBy('selection_key')->get()->toJson());
+    }
+
+    public function test_individual_football_cache_drains_pending_odds_without_rewriting_the_global_snapshot(): void
+    {
+        config(['services.football_match_cache' => true, 'services.football_fixture_index' => true]);
+        $now = time();
+        $quote = $this->betfair('Football')['markets'][0];
+        $quote['laySize'] = 600;
+        $runner = updateOddsMonitoring($quote, [], $now - 120);
+        $base = ['team1' => 'Home Alpha', 'team2' => 'Away Beta', 'tournament' => 'Test League',
+            'timestamp' => $now + 3600, 'result_status' => 'Prematch', 'minutes_status' => 'Prematch',
+            'markets' => ['456_MATCH_ODDS' => ['11|0' => $runner]]];
+        $matches = ['known' => $base + ['unique_key' => 'known', 'sportsApiPro_match_id' => 123, 'betfair_match_id' => '456'],
+            'untouched' => array_replace($base, ['unique_key' => 'untouched', 'sportsApiPro_match_id' => 124, 'betfair_match_id' => '457'])];
+        storeInRedis('Football:matches', $matches, 30, false, replace: true);
+        $cache = app(FootballMatchCache::class);
+        $cache->migrate();
+        $legacy = Redis::get('Football:matches');
+        $untouched = Redis::get($cache->recordKey('untouched'));
+        Cache::store('redis')->put('Betfair:racing:connection', ['state' => 'connected', 'at' => $now, 'session' => 10]);
+        Cache::store('redis')->put('Betfair:racing:feed:prematch', ['state' => 'live', 'at' => $now]);
+        $quote = array_replace($quote, ['backOdds' => 2.1, 'layOdds' => 2.12, 'liquidity_session' => 10, 'liquidity_feed' => 'prematch']);
+        $event = $this->betfair('Football', ['openTimestamp' => gmdate('c', $now + 3600), 'markets' => [$quote]]);
+        $pending = app(BetfairPendingOdds::class);
+        $pending->put('football', 'prematch', '456', $event, 1, microtime(true));
+
+        (new DrainBetfairOdds('football'))->handle($pending, app(ListenBetfairOdds::class));
+
+        $this->assertSame(0, $pending->status('football')['pending_events']);
+        $updated = $cache->read(null, ['known'])['known']['markets']['456_MATCH_ODDS']['11|0'];
+        $this->assertSame(2.1, $updated['backOdds']);
+        $this->assertSame(10, $updated['liquidity_session']);
+        $this->assertSame($legacy, Redis::get('Football:matches'));
+        $this->assertSame($untouched, Redis::get($cache->recordKey('untouched')));
+        $this->assertNotNull(Cache::store('redis')->get('Betfair:processing:football'));
+    }
+
+    public function test_legacy_liquidity_index_filters_before_pagination_and_repairs_old_metadata_without_extending_ttl(): void
+    {
+        config(['services.football_fixture_index' => true, 'services.football_match_cache' => false]);
+        $quote = $this->betfair('Football')['markets'][0];
+        $valid = updateOddsMonitoring(array_replace($quote, ['laySize' => 600]), [], microtime(true));
+        $thin = updateOddsMonitoring(array_replace($quote, ['laySize' => 1]), [], microtime(true));
+        $base = ['team1' => 'Home Alpha', 'team2' => 'Away Beta', 'betfair_match_id' => '456',
+            'timestamp' => time() + 3600, 'result_status' => 'Prematch', 'minutes_status' => 'Prematch',
+            'tournament' => 'Premier League', 'tournament_country' => 'England'];
+        $matches = [];
+        for ($id = 1; $id <= 60; $id++) {
+            $matches['thin-'.$id] = $base + ['unique_key' => 'thin-'.$id, 'sportsApiPro_match_id' => $id,
+                'markets' => ['456_MATCH_ODDS' => ['11|0' => $thin]]];
+        }
+        $matches['valid'] = $base + ['unique_key' => 'valid', 'sportsApiPro_match_id' => 999,
+            'markets' => ['456_MATCH_ODDS' => ['11|0' => $valid]]];
+        storeInRedis('Football:matches', $matches, 30, false, replace: true);
+        $before = json_decode(Redis::get('Football:matches'), true);
+        $expiry = Redis::eval("return redis.call('PEXPIRETIME', KEYS[1])", 1, 'Football:matches');
+        $legacyIndex = getInRedis('Football:matches', fixtureIndex: true, marketActivityIndex: true);
+        unset($legacyIndex['market_activity_liquidity'], $legacyIndex['marker']);
+        foreach ($legacyIndex['matches'] as &$entry) {
+            unset($entry['_market_activity_books']);
+        }
+        unset($entry);
+        $encoded = json_encode($legacyIndex, JSON_THROW_ON_ERROR);
+        $marker = "\n".strtr(str_pad(decbin(hexdec(substr(hash('sha256', $encoded), 0, 15))), 64, '0', STR_PAD_LEFT), '01', " \t")."\n";
+        $oldPayload = substr(Redis::get('Football:matches'), 0, -66).$marker;
+        $oldMetadata = substr_replace($encoded, ',"marker":'.json_encode($marker).'}', -1);
+        Redis::eval('redis.call("SET", KEYS[1], ARGV[1], "KEEPTTL"); redis.call("SET", KEYS[2], ARGV[2], "KEEPTTL"); return 1', 2,
+            'Football:matches', 'Football:matches:fixtures', $oldPayload, $oldMetadata);
+        $this->assertNotNull(getInRedis('Football:matches', fixtureIndex: true, marketActivityIndex: true));
+
+        $this->artisan('football:cache-migrate', ['--refresh-index' => true])->assertSuccessful();
+
+        $this->assertSame($before, json_decode(Redis::get('Football:matches'), true));
+        $this->assertSame($expiry, Redis::eval("return redis.call('PEXPIRETIME', KEYS[1])", 1, 'Football:matches'));
+        $index = getInRedis('Football:matches', fixtureIndex: true, marketActivityIndex: true);
+        $this->assertSame(1, $index['market_activity_liquidity']);
+        $this->assertCount(61, $index['matches']);
+        $this->assertArrayHasKey('_market_activity_books', $index['matches']['valid']);
+        $this->app->instance('request', Request::create('/football/market-activity', 'GET', ['per_page' => 1]));
+        $controller = app(FootballController::class);
+        $rows = $controller->getMarketActivites();
+        $this->assertSame(['valid'], array_column($rows, 'streamMatchKey'));
+        $this->assertFalse((new \ReflectionProperty($controller, 'marketActivityHasMore'))->getValue($controller));
     }
 
     public function test_indexed_snapshot_repair_does_not_overwrite_a_concurrent_cache_update(): void
@@ -672,6 +758,143 @@ class SportsPipelineTest extends TestCase
         $this->assertSame(1, $after['fixture-1']['home_score']);
         $this->assertSame(2.1, $after['fixture-1']['markets'][array_key_first($after['fixture-1']['markets'])][0]['backOdds']);
         $this->assertSame('Prematch', $after['fixture-12']['result_status']);
+    }
+
+    #[DataProvider('racingSports')]
+    public function test_racing_rest_refresh_preserves_only_confirmed_unchanged_session(string $prefix): void
+    {
+        $feed = $prefix === 'HorseRacing' ? 'horse_prematch' : 'greyhounds';
+        $sync = $this->sync($prefix);
+        $payload = $this->betfair($prefix);
+        $payload['markets'][0] += ['liquidity_session' => 10, 'liquidity_feed' => $feed];
+        Cache::store('redis')->put('Betfair:racing:connection', ['state' => 'connected', 'at' => time(), 'session' => 10]);
+        Cache::store('redis')->put('Betfair:racing:feed:'.$feed, ['state' => 'live', 'at' => time()]);
+        $sync->mergeBetfairWebSocketData(['456' => $payload]);
+        unset($payload['markets'][0]['liquidity_session'], $payload['markets'][0]['liquidity_feed']);
+        $payload['markets'][] = ['runnerId' => 'incomplete'];
+        $sync->mergeBetfairWebSocketData(['456' => $payload]);
+        $match = array_values(getInRedis($prefix.':matches'))[0];
+        $this->assertSame(10, $match['markets']['456_WIN']['11|0']['liquidity_session']);
+        $payload['markets'][0]['backSize'] = 101;
+        $sync->mergeBetfairWebSocketData(['456' => $payload]);
+        $match = array_values(getInRedis($prefix.':matches'))[0];
+        $this->assertArrayNotHasKey('liquidity_session', $match['markets']['456_WIN']['11|0']);
+    }
+
+    #[DataProvider('allSports')]
+    public function test_individual_cache_filters_before_pagination_and_preserves_all_books(string $prefix): void
+    {
+        $sport = strtolower($prefix);
+        config(['services.'.$sport.'_match_cache' => true]);
+        $now = time();
+        $quote = $this->betfair($prefix)['markets'][0] + ['liquidity_updated_at' => $now];
+        $quote['laySize'] = 600;
+        $feed = match ($prefix) {
+            'HorseRacing' => 'horse_prematch', 'Greyhounds' => 'greyhounds', default => 'prematch'
+        };
+        $quote['liquidity_updated_at'] = $now - 600;
+        $quote['liquidity_session'] = 10;
+        $quote['liquidity_feed'] = $feed;
+        Cache::store('redis')->put('Betfair:racing:connection', ['state' => 'connected', 'at' => $now, 'session' => 10]);
+        Cache::store('redis')->put('Betfair:racing:feed:'.$feed, ['state' => 'live', 'at' => $now]);
+        $type = $quote['marketType'];
+        $base = ['team1' => 'Home Alpha', 'team2' => 'Away Beta', 'tournament' => 'Test League', 'timestamp' => $now + 120,
+            'result_status' => 'Prematch', 'minutes_status' => 'Prematch', 'betfair_match_id' => '456', 'data_sync_complete' => true,
+            'markets' => ['456_'.$type => ['11|0' => $quote]]];
+        $matches = [];
+        for ($i = 0; $i < 25; $i++) {
+            $matches['thin-'.$i] = array_replace_recursive($base, ['unique_key' => 'thin-'.$i, 'betfair_match_id' => (string) (1000 + $i), 'team1' => 'Thin '.$i, 'timestamp' => $now + 120 + $i, 'markets' => ['456_'.$type => ['11|0' => ['laySize' => 1]]]]);
+        }
+        $matches['healthy'] = array_replace($base, ['unique_key' => 'healthy', 'timestamp' => $now + 180]);
+        if (! in_array($prefix, ['HorseRacing', 'Greyhounds'], true)) {
+            $matches['healthy']['markets']['457_'.$type] = ['11|0' => array_replace($quote, ['marketId' => '457'])];
+        }
+        Redis::setex($prefix.':matches', 600, json_encode($matches, JSON_THROW_ON_ERROR));
+        $cache = sportsMatchRecordCache($prefix.':matches', activeOnly: false);
+        $cache->migrate();
+        $before = $cache->read(null, ['healthy'])['healthy']['markets'];
+        $this->app->instance('request', Request::create('/'.$sport.'/market-activity', 'GET', ['per_page' => 1]));
+        $controller = app('App\\Http\\Controllers\\Users\\'.$prefix.'\\'.$prefix.'Controller');
+        $rows = $controller->getMarketActivites();
+        $this->assertCount(1, $rows);
+        $this->assertSame('healthy', $rows[0]['streamMatchKey'] ?? $rows[0]['unique_key']);
+        $racing = in_array($prefix, ['HorseRacing', 'Greyhounds'], true);
+        $flag = $racing ? $sport.'HasMore' : 'marketActivityHasMore';
+        $this->assertSame(! $racing, (new \ReflectionProperty($controller, $flag))->getValue($controller));
+        $this->assertSame($before, $cache->read(null, ['healthy'])['healthy']['markets']);
+        $index = $cache->index(ordered: false);
+        $this->assertArrayHasKey('_market_activity_books', $index['matches']['healthy']);
+        $request = request();
+        $request->merge(['page' => 2]);
+        $second = $controller->getMarketActivites();
+        $this->assertCount($racing ? 0 : 1, $second);
+        if (! $racing) {
+            $this->assertNotSame($rows[0]['streamMarketKey'], $second[0]['streamMarketKey']);
+        }
+        $this->assertFalse((new \ReflectionProperty($controller, $flag))->getValue($controller));
+        $request->merge(['page' => 1]);
+        Cache::store('redis')->put('Betfair:racing:feed:'.$feed, ['state' => 'stale', 'at' => $now]);
+        $this->assertSame([], $controller->getMarketActivites());
+        Cache::store('redis')->put('Betfair:racing:feed:'.$feed, ['state' => 'live', 'at' => $now]);
+        Cache::store('redis')->put('Betfair:racing:connection', ['state' => 'connected', 'at' => $now, 'session' => 11]);
+        $this->assertSame([], $controller->getMarketActivites());
+        foreach ($matches['healthy']['markets'] as &$runners) {
+            foreach ($runners as &$runner) {
+                $runner['liquidity_session'] = 11;
+            }
+            unset($runner);
+        }
+        unset($runners);
+        $cache->store(['healthy' => $matches['healthy']], 30, false, []);
+        $cache->releaseReadSnapshot();
+        $this->assertCount(1, $controller->getMarketActivites());
+    }
+
+    public static function restContinuityCases(): array
+    {
+        $cases = [];
+        foreach (['Football', 'Cricket', 'IceHockey', 'AmericanFootball', 'Baseball', 'Basketball', 'Tennis'] as $prefix) {
+            foreach (['size', 'membership', 'session', 'disconnected'] as $change) {
+                $cases[$prefix.' '.$change] = [$prefix, $change];
+            }
+        }
+
+        return $cases;
+    }
+
+    #[DataProvider('restContinuityCases')]
+    public function test_rest_sync_preserves_only_unchanged_books_from_the_current_live_session(string $prefix, string $change): void
+    {
+        $sync = $this->sync($prefix);
+        $now = time();
+        $quote = $this->betfair($prefix)['markets'][0];
+        $quote['laySize'] = 600;
+        $runner = updateOddsMonitoring($quote + ['liquidity_session' => 10, 'liquidity_feed' => 'prematch'], [], $now - 600);
+        $match = ['unique_key' => 'quiet-book', 'sportsApiPro_match_id' => 123, 'betfair_match_id' => '456',
+            'team1' => 'Home Alpha', 'team2' => 'Away Beta', 'tournament' => 'Test League',
+            'timestamp' => $now + 60, 'result_status' => 'Prematch',
+            'markets' => ['456_MATCH_ODDS' => ['11|0' => $runner]]];
+        storeInRedis($prefix.':matches', ['quiet-book' => $match], 30, false, replace: true);
+        Cache::store('redis')->put('Betfair:racing:connection', ['state' => 'connected', 'at' => $now, 'session' => 10]);
+        Cache::store('redis')->put('Betfair:racing:feed:prematch', ['state' => 'live', 'at' => $now]);
+        $method = new ReflectionMethod($sync, 'readBetFairData');
+        $payload = $this->betfair($prefix, ['openTimestamp' => gmdate('c', $now + 60), 'markets' => [$quote]]);
+        $method->invoke($sync, ['liveMap' => ['456' => $payload]], $prefix.':matches', false, 30);
+        $after = getInRedis($prefix.':matches', readOnly: true)['quiet-book']['markets']['456_MATCH_ODDS']['11|0'];
+        $this->assertSame(10, $after['liquidity_session']);
+        $this->assertSame('prematch', $after['liquidity_feed']);
+
+        if ($change === 'size') {
+            $payload['markets'][0]['laySize'] = 601;
+        } elseif ($change === 'membership') {
+            $payload['markets'][] = array_replace($quote, ['runnerId' => '12', 'runner' => 'Away Beta']);
+        } else {
+            Cache::store('redis')->put('Betfair:racing:connection', ['state' => $change === 'disconnected' ? 'disconnected' : 'connected', 'at' => $now, 'session' => 11]);
+        }
+        $method->invoke($sync, ['liveMap' => ['456' => $payload]], $prefix.':matches', false, 30);
+        $changed = getInRedis($prefix.':matches', readOnly: true)['quiet-book']['markets']['456_MATCH_ODDS']['11|0'];
+        $this->assertArrayNotHasKey('liquidity_session', $changed);
+        $this->assertSame($change === 'size' ? 601.0 : 600.0, (float) $changed['laySize']);
     }
 
     public function test_indexed_pinnacle_merge_preserves_unrelated_fixtures_and_exchange_prices(): void

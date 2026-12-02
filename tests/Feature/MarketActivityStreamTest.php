@@ -9,6 +9,7 @@ use App\Jobs\ProcessAlert;
 use App\Services\AlertService;
 use App\Services\CustomerAuthService;
 use App\Services\FootballMatchCache;
+use App\Services\MarketActivityLiquidity;
 use App\Services\MarketActivityStream;
 use App\Services\MarketActivityTiming;
 use Database\Factories\CustomerFactory;
@@ -26,6 +27,43 @@ use Tests\TestCase;
 class MarketActivityStreamTest extends TestCase
 {
     use RefreshDatabase;
+
+    public function test_current_legacy_liquidity_index_needs_no_full_snapshot_read_or_repair(): void
+    {
+        config(['services.football_match_cache' => false, 'services.football_fixture_index' => true]);
+        $metadata = ['format' => 3, 'market_activity_liquidity' => 1, 'matches' => ['known' => ['_market_activity_books' => []]], 'orders' => [],
+            'priority_version' => hash('xxh3', serialize(['live-first', config('services.pinnodds.football_priority'), (new \ReflectionClass(FootballController::class))->getConstant('LEAGUE_PRIORITY')]))];
+        $encoded = json_encode($metadata, JSON_THROW_ON_ERROR);
+        $marker = "\n".strtr(str_pad(decbin(hexdec(substr(hash('sha256', $encoded), 0, 15))), 64, '0', STR_PAD_LEFT), '01', " \t")."\n";
+        $encoded = substr_replace($encoded, ',"marker":'.json_encode($marker).'}', -1);
+        Redis::shouldReceive('get')->with('Football:matches:fixtures')->once()->andReturn($encoded);
+        Redis::shouldReceive('getrange')->with('Football:matches', -66, -1)->once()->andReturn($marker);
+        Redis::shouldReceive('get')->with('Football:matches')->never();
+
+        $this->artisan('football:cache-migrate', ['--refresh-index' => true])
+            ->expectsOutputToContain('already current')->assertSuccessful();
+    }
+
+    #[TestWith([false])]
+    #[TestWith([true])]
+    public function test_empty_market_responses_expose_feed_state_at_the_time_of_the_response(bool $compact): void
+    {
+        $this->withoutMiddleware(CustomerAuthService::class);
+        $this->withoutVite();
+        $this->actingAs(CustomerFactory::new()->create(['trial_ends_at' => now()->addDay()]), 'customers');
+        config(['cache.stores.redis.driver' => 'array']);
+        Cache::purge('redis');
+        Redis::shouldReceive('get')->andReturn(null);
+        Cache::store('redis')->put('Betfair:racing:connection', ['state' => 'connected', 'at' => time(), 'session' => 10]);
+        Cache::store('redis')->put('Betfair:racing:feed:prematch', ['state' => 'stale', 'at' => time()]);
+        $this->partialMock(FootballController::class, function ($mock): void {
+            $mock->shouldReceive('getMarketActivites')->andReturn([]);
+            $mock->shouldReceive('getAllMarkets')->andReturn(['options' => []]);
+        });
+
+        $this->getJson(route('football.market-activity', ['_market_rows' => $compact ? 1 : 0], false))
+            ->assertOk()->assertJsonPath('data', [])->assertJsonPath('feed.state', 'stale')->assertJsonPath('feed.session', 10);
+    }
 
     public static function sports(): array
     {
@@ -445,6 +483,76 @@ class MarketActivityStreamTest extends TestCase
         $rows = app(FootballController::class)->getMarketActivites();
 
         $this->assertSame(['valid'], array_column($rows, 'streamMatchKey'));
+    }
+
+    public function test_liquidity_is_filtered_in_the_index_before_pagination_without_reading_rejected_payloads(): void
+    {
+        $base = $this->match() + ['team1' => 'Home', 'team2' => 'Away', 'tournament' => 'Regional Cup', 'data_sync_complete' => true];
+        $entries = [];
+        for ($i = 0; $i < 600; $i++) {
+            $thin = $base;
+            $thin['timestamp'] = time() + 60;
+            $thin['markets']['123_WIN'][0]['laySize'] = 1;
+            $entries['thin-'.$i] = array_diff_key($thin, ['markets' => true]) + [
+                '_market_activity' => prepareMatchOddsMonitoring($thin, marketActivitySummary: true),
+                '_market_activity_books' => MarketActivityLiquidity::summaries($thin),
+            ];
+        }
+        $valid = array_replace($base, ['timestamp' => time() + 120]);
+        $entries['valid'] = array_diff_key($valid, ['markets' => true]) + [
+            '_market_activity' => prepareMatchOddsMonitoring($valid, marketActivitySummary: true),
+            '_market_activity_books' => MarketActivityLiquidity::summaries($valid),
+        ];
+        $index = ['market_activity' => 1, 'matches' => $entries, 'ids' => []];
+        $cache = \Mockery::mock(FootballMatchCache::class);
+        $cache->shouldReceive('active')->andReturnTrue();
+        $cache->shouldReceive('index')->once()->andReturn($index);
+        $cache->shouldReceive('read')->once()->with(null, ['valid'], $index)->andReturn(['valid' => $valid]);
+        $this->app->instance(FootballMatchCache::class, $cache);
+        Redis::shouldReceive('get')->andReturn(null);
+        Redis::shouldReceive('get')->with('Football:matches')->never();
+        $this->app->instance('request', Request::create('/football/market-activity', 'GET', ['per_page' => 1]));
+        $controller = app(FootballController::class);
+
+        $rows = $controller->getMarketActivites();
+
+        $this->assertSame(['valid'], array_column($rows, 'streamMatchKey'));
+        $this->assertFalse((new \ReflectionProperty($controller, 'marketActivityHasMore'))->getValue($controller));
+    }
+
+    #[DataProvider('sports')]
+    public function test_liquidity_filter_runs_before_market_row_pagination_in_every_sport(string $prefix): void
+    {
+        $sport = MarketActivityStream::SPORTS[$prefix];
+        config(['services.football_fixture_index' => false, 'services.'.$sport.'_match_cache' => false]);
+        $base = $this->match() + ['team1' => 'Home', 'team2' => 'Away', 'tournament' => 'Test Cup', 'data_sync_complete' => true];
+        $matches = [];
+        foreach (['thin', 'balanced', 'stale', 'healthy'] as $i => $key) {
+            $match = array_replace($base, ['unique_key' => $key, 'timestamp' => time() + 60 + $i]);
+            if ($key === 'thin') {
+                $match['markets']['123_WIN'][0]['laySize'] = 1;
+            } elseif ($key === 'balanced') {
+                $match['markets']['123_WIN'][0]['backSize'] = 100;
+            } elseif ($key === 'stale') {
+                foreach ($match['markets']['123_WIN'] as &$runner) {
+                    $runner['liquidity_updated_at'] = time() - 90;
+                }
+                unset($runner);
+            }
+            $matches[$key] = $match;
+        }
+        Redis::shouldReceive('get')->andReturnUsing(static fn (string $key): ?string => $key === $prefix.':matches' ? json_encode($matches) : null);
+        $controller = app('App\\Http\\Controllers\\Users\\'.$prefix.'\\'.$prefix.'Controller');
+        $this->app->instance('request', Request::create('/'.$sport.'/market-activity', 'GET', ['per_page' => 1, 'market_name' => 'active']));
+
+        $rows = $controller->getMarketActivites();
+
+        $this->assertCount(1, $rows);
+        $this->assertSame('healthy', $rows[0]['streamMatchKey'] ?? $rows[0]['unique_key']);
+        $flag = in_array($prefix, ['HorseRacing', 'Greyhounds'], true) ? $sport.'HasMore' : 'marketActivityHasMore';
+        $this->assertFalse((new \ReflectionProperty($controller, $flag))->getValue($controller));
+        $this->app->instance('request', Request::create('/'.$sport.'/market-activity', 'GET', ['per_page' => 1, 'page' => 2]));
+        $this->assertSame([], $controller->getMarketActivites());
     }
 
     private function match(): array

@@ -8,6 +8,7 @@ import sys
 import tempfile
 import types
 import unittest
+import urllib.error
 import urllib.request
 from unittest.mock import AsyncMock, patch
 
@@ -16,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class TelegramListenerTest(unittest.TestCase):
-    def execute_listener(self, script, *, check=False, authorized=True, login=False, phone='', ocr_version=None, reply_failure=False, failed_ocr_mode=None):
+    def execute_listener(self, script, *, check=False, authorized=True, login=False, phone='', ocr_version=None, reply_failure=False, failed_ocr_mode=None, require_identified_agent=False):
         handlers = []
         requests = []
         calls = []
@@ -89,6 +90,10 @@ class TelegramListenerTest(unittest.TestCase):
                 return False
 
         def urlopen(request, **kwargs):
+            headers = dict(request.header_items())
+            calls.append(('http_headers', headers))
+            if require_identified_agent and headers.get('User-agent') != 'BFMarketsTelegramSource/1.0':
+                raise urllib.error.HTTPError(request.full_url, 403, 'Unidentified client', {}, None)
             requests.append(json.loads(request.data))
             return Response()
 
@@ -139,6 +144,23 @@ class TelegramListenerTest(unittest.TestCase):
             finally:
                 os.umask(previous_umask)
         return calls, handlers, requests
+
+    def test_identified_source_client_passes_the_http_gate_without_changing_authentication_or_payload(self):
+        for location in ['server', 'local']:
+            with self.subTest(location=location):
+                calls, _, requests = self.execute_listener(
+                    ROOT / location / 'telegram-listener.py', require_identified_agent=True,
+                )
+
+                self.assertEqual(len(requests), 2)
+                headers = [call[1] for call in calls if isinstance(call, tuple) and call[0] == 'http_headers']
+                self.assertEqual(len(headers), 2)
+                for header in headers:
+                    self.assertEqual(header['X-bf-source-secret'], 'test-only')
+                    self.assertEqual(header['Accept'], 'application/json')
+                    self.assertEqual(header['Content-type'], 'application/json')
+                self.assertEqual(requests[0]['text'], 'Total. Over (0.5). 1st half')
+                self.assertEqual(requests[1]['text'], 'GOAL!')
 
     def test_health_check_authenticates_and_resolves_channel_without_forwarding(self):
         for location in ['server', 'local']:

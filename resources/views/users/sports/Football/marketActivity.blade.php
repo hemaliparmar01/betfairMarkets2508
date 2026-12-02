@@ -1131,8 +1131,9 @@
                     @if (request()->boolean('_market_switch'))
                     <script type="application/json" data-market-options>@json($marketOptions)</script>
                     @endif
+                    <script type="application/json" data-market-server-time>{{ microtime(true) }}</script>
+                    <script type="application/json" data-market-snapshot-time>{{ request()->server('REQUEST_TIME_FLOAT', microtime(true)) }}</script>
                     @unless ($compactMarketRows ?? false)
-                    <script type="application/json" data-market-server-time>{{ time() }}</script>
                     <script type="application/json" data-market-events>@json($marketActivites)</script>
                     @if ($marketRowsOnly && isset($marketRowOrder, $marketRowVersions))
                         <script type="application/json" data-market-order>@json($marketRowOrder)</script>
@@ -1144,13 +1145,13 @@
                 </tbody>
             </table>
             <div
-                class="flex min-w-full items-center justify-center py-10 text-sm font-semibold text-[var(--text-slate-300)] dark:text-[var(--text-slate-600)] {{ $hasMore ? '' : 'hidden' }}"
+                class="flex min-w-full items-center justify-center py-10 text-sm font-semibold text-[var(--text-slate-300)] dark:text-[var(--text-slate-600)]"
                 data-market-lazy-loader
                 data-has-more="{{ $hasMore ? 'true' : 'false' }}"
                 data-next-page="{{ $nextPage }}"
-                @if (! $hasMore) hidden @endif
+                aria-live="polite"
             >
-                <button type="button" data-market-loader-text>↓ {{ __('Scroll for more matches') }} ↓</button>
+                <button type="button" data-market-loader-text @disabled(! $hasMore)>{{ $hasMore ? '↓ '.__('Scroll for more matches').' ↓' : __('No more matches') }}</button>
             </div>
         </div>
 
@@ -1204,7 +1205,8 @@
                 // ===== MARKET TAGS =====
                 const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'}[char]));
                 const MARKET_TAGS = @json($marketTags);
-                const events = JSON.parse(document.querySelector('[data-market-events]').textContent);
+                const initialSnapshotAt = Number(document.querySelector('[data-market-snapshot-time]').textContent);
+                const events = JSON.parse(document.querySelector('[data-market-events]').textContent).map(event => ({ ...event, observedAt: initialSnapshotAt }));
                 const displayOdds = @json((bool) $checkAuthAndSubscription['display_odds']);
 
                 // ===== HELPERS =====
@@ -1330,7 +1332,7 @@
                         empty.innerHTML = @json('<td colspan="14" class="py-10 text-center">'.__('No data available.').'</td>');
                         eventsBody.append(empty);
                     }
-                    if (empty) empty.hidden = visibleIds.size > 0;
+                    if (empty) empty.hidden = visibleIds.size > 0 || marketLoading === 'append';
                     if (selectedMarket && !hasActiveLiquidity(selectedMarket)) window.closeDetail();
                 }
 
@@ -1357,25 +1359,37 @@
                 let marketRequest = null;
                 let marketObserver = null;
                 let marketLoadPending = false;
+                let marketManualLoadPending = false;
+                let marketEmptyPages = 0;
+                let marketScanStartedAt = null;
+                let marketAutoLoadPaused = false;
 
-                function updateMarketLoader(hasMore, nextPage) {
+                function updateMarketLoader(hasMore, nextPage, failed = false) {
                     const previousPage = marketNextPage;
                     marketNextPage = Number(nextPage);
                     marketHasMore = Boolean(hasMore) && Number.isSafeInteger(marketNextPage) && marketNextPage > 1;
                     if (!marketLazyLoader) return;
-                    marketLazyLoader.classList.toggle('hidden', !marketHasMore);
+                    marketLazyLoader.classList.remove('hidden');
                     marketLazyLoader.dataset.hasMore = marketHasMore ? 'true' : 'false';
-                    marketLazyLoader.hidden = !marketHasMore;
+                    marketLazyLoader.hidden = false;
                     marketLazyLoader.dataset.nextPage = marketHasMore ? String(marketNextPage) : '';
                     if (marketObserver && previousPage !== marketNextPage) {
                         marketObserver.unobserve(marketLazyLoader);
-                        if (marketHasMore) marketObserver.observe(marketLazyLoader);
+                        if (marketHasMore && !marketAutoLoadPaused) marketObserver.observe(marketLazyLoader);
                     }
-                    marketLazyLoader.querySelector('[data-market-loader-text]').textContent = (globalThis.bfTranslations?.["↓ Scroll for more matches ↓"] ?? "↓ Scroll for more matches ↓");
+                    const button = marketLazyLoader.querySelector('[data-market-loader-text]');
+                    button.disabled = !marketHasMore || marketLoading === 'append';
+                    button.textContent = !marketHasMore
+                        ? (globalThis.bfTranslations?.["No more matches"] ?? "No more matches")
+                        : failed
+                        ? (globalThis.bfTranslations?.["Could not load matches. Click to retry."] ?? "Could not load matches. Click to retry.")
+                        : marketAutoLoadPaused
+                            ? (globalThis.bfTranslations?.["Check more markets"] ?? "Check more markets")
+                            : (globalThis.bfTranslations?.["↓ Scroll for more matches ↓"] ?? "↓ Scroll for more matches ↓");
                 }
 
                 let racingFeedMonitor = null;
-                function receiveMarketRows(payload, append = false, flashChanges = false) {
+                function receiveMarketRows(payload, append = false, flashChanges = false, retainStream = true) {
                     racingFeedMonitor?.update(payload.feed);
                     const template = document.createElement('template');
                     template.innerHTML = `<table><tbody>${payload.html}</tbody></table>`;
@@ -1389,6 +1403,7 @@
                         needsSportMetadata = false;
                     }
                     const serverTime = body.querySelector('[data-market-server-time]');
+                    const snapshotTime = body.querySelector('[data-market-snapshot-time]');
                     const embeddedEvents = body.querySelector('[data-market-events]');
                     const embeddedOrder = body.querySelector('[data-market-order]');
                     const embeddedVersions = body.querySelector('[data-market-versions]');
@@ -1396,13 +1411,14 @@
                     const versions = embeddedVersions ? JSON.parse(embeddedVersions.textContent) : payload.versions;
                     embeddedOrder?.remove();
                     embeddedVersions?.remove();
-                    serverClockOffset = Number(payload.server_time ?? serverTime?.textContent) * 1000 - Date.now();
+                    serverClockOffset = Number(serverTime?.textContent ?? payload.server_time) * 1000 - Date.now();
                     let data = embeddedEvents ? JSON.parse(embeddedEvents.textContent) : payload.data;
-                    data = marketStream?.reconcile(data) ?? data;
+                    data = marketStream?.reconcile(data, Number(snapshotTime?.textContent)) ?? data;
                     for (const event of data) {
                         if (event.marketLabel) MARKET_TAGS[event.market] = { label: event.marketLabel, cls: 'mo' };
                     }
                     serverTime?.remove();
+                    snapshotTime?.remove();
                     embeddedEvents?.remove();
                     if (versions) {
                         marketRowVersions = append ? { ...marketRowVersions, ...versions } : versions;
@@ -1419,11 +1435,12 @@
                     } else {
                         replaceMarketActivityRows(data, body, flashChanges, order);
                     }
-                    marketStream?.retain(selectedMarket ? [...events, selectedMarket] : events);
+                    if (retainStream) marketStream?.retain(selectedMarket ? [...events, selectedMarket] : events);
                     trackMarketEvents();
                     paintMarketQuotes(data);
                     applyStartFilter();
                     scheduleAvailability();
+                    return data.filter(event => matchesStartWindow(event, serverNow())).length;
                 }
 
                 function replaceMarketActivityRows(data, body, flashChanges, order) {
@@ -1516,47 +1533,75 @@
                     }
                     if (document.hidden) { refreshPending = true; resetPending ||= reset; return; }
 
+                    if (reset) { marketEmptyPages = 0; marketAutoLoadPaused = false; marketScanStartedAt = null; }
                     marketLoading = 'refresh';
+                    const revision = marketSportRevision;
+                    const controller = new AbortController();
+                    marketRequest = controller;
                     let requestTimeout = null;
                     let timedOut = false;
                     try {
-                        const revision = marketSportRevision;
                         const loadedRowCount = reset ? 20 : Math.max(20, marketLoadedPages * 20);
-                        const url = marketActivityUrl(1, loadedRowCount);
-                        if (compactMarketActivity && !reset && Object.keys(marketRowVersions).length <= 100) {
-                            url.searchParams.set('_market_versions', JSON.stringify(marketRowVersions));
+                        const batches = [];
+                        for (let offset = 0; offset < loadedRowCount;) {
+                            let size = Math.min(100, loadedRowCount - offset);
+                            while (offset % size !== 0) size -= 20;
+                            batches.push({ page: offset / size + 1, size });
+                            offset += size;
                         }
-                        marketRequest = new AbortController();
-                        const controller = marketRequest;
                         requestTimeout = window.setTimeout(() => { timedOut = true; controller.abort(); }, 10000);
                         const requestedAt = performance.now();
-                        const response = await fetch(url, {
-                            cache: 'no-store',
-                            headers: { 'Accept': 'application/json' },
-                            signal: marketRequest?.signal,
-                        });
-                        if (!response.ok) throw new Error(`HTTP error: ${response.status}`);
-
-                        const payload = await response.json();
-                        if (marketRequest?.signal.aborted || revision !== marketSportRevision) return;
+                        const responses = [];
+                        for (const batch of batches) {
+                            const url = marketActivityUrl(batch.page, batch.size);
+                            if (batches.length === 1 && compactMarketActivity && !reset && Object.keys(marketRowVersions).length <= 100) {
+                                if (Object.keys(marketRowVersions).length > 0) {
+                                    const currentEvents = new Map(events.map(event => [String(event.id), event]));
+                                    const renderedIds = new Set(Array.from(eventsBody.querySelectorAll('tr[data-id]'), row => row.dataset.id));
+                                    marketRowVersions = Object.fromEntries(Object.entries(marketRowVersions).filter(([id]) => {
+                                        const event = currentEvents.get(id);
+                                        return event && renderedIds.has(id) && (event.locked || hasActiveLiquidity(event));
+                                    }));
+                                }
+                                url.searchParams.set('_market_versions', JSON.stringify(marketRowVersions));
+                            }
+                            const response = await fetch(url, {
+                                cache: 'no-store',
+                                headers: { 'Accept': 'application/json' },
+                                signal: controller.signal,
+                            });
+                            if (!response.ok) throw new Error(`HTTP error: ${response.status}`);
+                            const payload = await response.json();
+                            if (controller.signal.aborted || revision !== marketSportRevision) return;
+                            responses.push(payload);
+                            if (!payload.has_more) break;
+                        }
                         const latency = document.getElementById('latencyDisplay');
                         if (latency && !streamConnected) latency.textContent = Math.round(performance.now() - requestedAt);
-                        receiveMarketRows(payload, false, !reset && flashChanges);
+                        responses.forEach((payload, index) => receiveMarketRows(payload, index > 0, !reset && flashChanges, index === responses.length - 1));
+                        const payload = responses.at(-1);
                         if (reset) marketLoadedPages = 1;
+                        if (!payload.has_more) {
+                            const rowCount = responses.reduce((count, response) => count + (response.order?.length ?? response.data?.length ?? 0), 0);
+                            marketLoadedPages = Math.max(1, Math.ceil(rowCount / 20));
+                        }
                         updateMarketLoader(payload.has_more, marketLoadedPages + 1);
                     } catch (error) {
-                        if (error.name === 'AbortError' && !timedOut) return;
+                        if (revision !== marketSportRevision || (error.name === 'AbortError' && !timedOut)) return;
                         racingFeedMonitor?.failed();
                         console.error((globalThis.bfTranslations?.["Market activity filter request failed:"] ?? "Market activity filter request failed:"), error);
                     } finally {
                         window.clearTimeout(requestTimeout);
+                        if (marketRequest !== controller) return;
                         marketRequest = null;
                         marketLoading = false;
                         const pendingBounds = marketLoadPending && marketHasMore && !resetPending && !document.hidden
                             ? marketLazyLoader.getBoundingClientRect() : null;
+                        const manualPending = marketManualLoadPending;
                         marketLoadPending = false;
-                        if (!resetPending && pendingBounds && pendingBounds.top <= window.innerHeight + 200 && pendingBounds.bottom >= -200) {
-                            loadMoreMarketActivity();
+                        marketManualLoadPending = false;
+                        if (!resetPending && pendingBounds && (manualPending || (pendingBounds.top <= window.innerHeight + 200 && pendingBounds.bottom >= -200))) {
+                            loadMoreMarketActivity(manualPending);
                         } else if (refreshPending && !document.hidden) {
                             const reset = resetPending; refreshPending = false; resetPending = false;
                             reloadMarketActivity(reset);
@@ -1564,37 +1609,66 @@
                     }
                 }
 
-                async function loadMoreMarketActivity() {
-                    if (!marketHasMore) return;
+                async function loadMoreMarketActivity(manual = false) {
+                    if (!marketHasMore || (!manual && marketAutoLoadPaused)) return;
                     if (marketLoading) {
-                        if (marketLoading === 'refresh') marketLoadPending = true;
+                        if (marketLoading === 'refresh') { marketLoadPending = true; marketManualLoadPending ||= manual; }
                         return;
                     }
 
+                    if (manual) { marketEmptyPages = 0; marketAutoLoadPaused = false; marketScanStartedAt = null; }
+                    marketScanStartedAt ??= performance.now();
+                    const remainingScanTime = 10000 - (performance.now() - marketScanStartedAt);
+                    if (remainingScanTime <= 0) {
+                        marketAutoLoadPaused = true;
+                        updateMarketLoader(marketHasMore, marketNextPage);
+                        return;
+                    }
                     const revision = marketSportRevision;
+                    const requestedPage = marketNextPage;
+                    const controller = new AbortController();
+                    marketRequest = controller;
                     marketLoading = 'append';
+                    let timedOut = false;
+                    let failed = false;
+                    const requestTimeout = window.setTimeout(() => { timedOut = true; controller.abort(); }, remainingScanTime);
+                    marketLazyLoader.querySelector('[data-market-loader-text]').disabled = true;
                     marketLazyLoader.querySelector('[data-market-loader-text]').textContent = (globalThis.bfTranslations?.["Loading matches…"] ?? "Loading matches…");
+                    applyStartFilter();
 
                     try {
-                        marketRequest = new AbortController();
-                        const response = await fetch(marketActivityUrl(marketNextPage), {
+                        const response = await fetch(marketActivityUrl(requestedPage), {
+                            cache: 'no-store',
                             headers: { 'Accept': 'application/json' },
-                            signal: marketRequest?.signal,
+                            signal: controller.signal,
                         });
                         if (!response.ok) throw new Error(`HTTP error: ${response.status}`);
 
                         const payload = await response.json();
-                        if (marketRequest?.signal.aborted || revision !== marketSportRevision) return;
-                        receiveMarketRows(payload, true);
+                        if (controller.signal.aborted || revision !== marketSportRevision) return;
+                        if (payload.has_more && (!Number.isSafeInteger(Number(payload.next_page)) || Number(payload.next_page) <= requestedPage)) {
+                            throw new Error('Invalid market pagination cursor');
+                        }
+                        const visibleRows = receiveMarketRows(payload, true);
+                        marketEmptyPages = visibleRows > 0 ? 0 : marketEmptyPages + 1;
+                        if (visibleRows > 0) marketScanStartedAt = null;
+                        marketAutoLoadPaused = marketEmptyPages >= 3;
                         marketLoadedPages++;
                         updateMarketLoader(payload.has_more, payload.next_page);
                     } catch (error) {
-                        if (error.name === 'AbortError') return;
+                        if (revision !== marketSportRevision || (error.name === 'AbortError' && !timedOut)) return;
+                        failed = true;
+                        marketAutoLoadPaused = true;
                         console.error((globalThis.bfTranslations?.["Market activity request failed:"] ?? "Market activity request failed:"), error);
-                        updateMarketLoader(marketHasMore, marketNextPage);
                     } finally {
+                        window.clearTimeout(requestTimeout);
+                        if (marketRequest !== controller) return;
                         marketRequest = null;
                         marketLoading = false;
+                        if (revision === marketSportRevision) {
+                            updateMarketLoader(marketHasMore, marketNextPage, failed);
+                            applyStartFilter();
+                        }
                         if (refreshPending && !document.hidden) {
                             const reset = resetPending; refreshPending = false; resetPending = false;
                             reloadMarketActivity(reset);
@@ -1622,8 +1696,8 @@
                     marketObserver = new IntersectionObserver(function(entries) {
                         if (entries[0]?.isIntersecting) loadMoreMarketActivity();
                     }, { rootMargin: '200px 0px' });
-                    marketObserver.observe(marketLazyLoader);
-                    marketLazyLoader.querySelector('[data-market-loader-text]').addEventListener('click', loadMoreMarketActivity);
+                    if (marketHasMore) marketObserver.observe(marketLazyLoader);
+                    marketLazyLoader.querySelector('[data-market-loader-text]').addEventListener('click', () => loadMoreMarketActivity(true));
                 }
 
                 eventsBody.addEventListener('animationend', event => {
@@ -1734,7 +1808,11 @@
                         }
                         const event = events[index];
                         const next = window.mergeMarketQuote(event, quote);
-                        if (next !== event) { events[index] = next; updated.push(next); }
+                        if (next !== event) {
+                            events[index] = next;
+                            updated.push(next);
+                            if (next.streamRemoved) delete marketRowVersions[event.id];
+                        }
                     }
                     paintMarketQuotes(updated);
                     applyStartFilter();
@@ -1873,8 +1951,11 @@
                     if (next) availabilityTimer = window.setTimeout(() => {
                         applyStartFilter();
                         const staleRows = new Map(Array.from(eventsBody.querySelectorAll('tr[data-id]'), row => [row.dataset.id, row]));
+                        let expired = false;
                         for (const event of events) {
-                            if (event.lastMarketUpdate && serverNow() >= event.freshUntil) {
+                            if (!event.stale && event.lastMarketUpdate && serverNow() >= event.freshUntil) {
+                                delete marketRowVersions[event.id];
+                                expired = true;
                                 event.stale = true;
                                 event.balance = 'unknown';
                                 event.momentum = 'unknown';
@@ -1894,7 +1975,7 @@
                             if (expanded && !terminal.classList.contains('panel-expanded')) toggleExpand();
                             scrollContainer.scrollTop = scrollTop;
                         }
-                        if (next.reload) reloadMarketActivity();
+                        if (next.reload || expired) reloadMarketActivity();
                         scheduleAvailability();
                     }, Math.min(2147483647, Math.max(1, Math.ceil((next.at - now) * 1000) + 100)));
 

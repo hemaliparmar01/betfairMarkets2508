@@ -6,6 +6,7 @@ use App\Events\GreyhoundsSportsScoreUpdated;
 use App\Http\Controllers\Controller;
 use App\Models\GreyhoundsMarket;
 use App\Models\GreyhoundsMatch;
+use App\Services\MarketActivityLiquidity;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Log;
@@ -116,6 +117,7 @@ class GreyhoundsSyncController extends Controller
                     }
                 }
             }
+            $continuityHealth = [];
             foreach ($events as $raceId => $event) {
                 $key = 'greyhounds|'.$raceId;
                 $before = $matches[$key] ?? null;
@@ -159,6 +161,14 @@ class GreyhoundsSyncController extends Controller
                     }
                 }
                 $markets = [];
+                $incomingBooks = [];
+                $continuityByMarket = [];
+                foreach ($event['markets'] as $quote) {
+                    if (! isset($quote['marketId'], $quote['marketType'], $quote['runnerId'])) {
+                        continue;
+                    }
+                    $incomingBooks[$quote['marketId'].'_'.$quote['marketType']][] = $quote;
+                }
                 foreach ($event['markets'] as $runner) {
                     if (! isset($runner['marketId'], $runner['runnerId'], $runner['marketType']) || ! in_array($runner['marketType'], ['WIN', 'PLACE', 'MATCH_BET', 'MONEY_BACK_2ND', 'EXACTA', 'QUINELLA'], true)) {
                         continue;
@@ -166,9 +176,16 @@ class GreyhoundsSyncController extends Controller
                     $marketKey = $runner['marketId'].'_'.$runner['marketType'];
                     $selectionKey = $runner['runnerId'].'|'.($runner['handicap'] ?? 0);
                     $previous = $before['markets'][$marketKey][$selectionKey] ?? [];
+                    $quote = $runner;
                     $runner = array_replace($previous, $runner);
+                    if (empty($quote['liquidity_session'])) {
+                        unset($runner['liquidity_session'], $runner['liquidity_feed']);
+                    }
+                    $continuityByMarket[$marketKey] ??= MarketActivityLiquidity::continuity(
+                        $incomingBooks[$marketKey], $before['markets'][$marketKey] ?? [], 'greyhounds', $continuityHealth
+                    );
                     $hasPreviousOpening = hasMeaningfulOpeningOdds($previous);
-                    $runner = updateOddsMonitoring($runner, $previous, $now, $now >= $race['timestamp'] - 300 && $now < $race['timestamp']);
+                    $runner = updateOddsMonitoring($runner, $previous, $now, $now >= $race['timestamp'] - 300 && $now < $race['timestamp'], continuity: $continuityByMarket[$marketKey]);
                     $previous = $hasPreviousOpening ? $previous : [];
                     $current = $runner['currentBackOdds'];
                     $validQuote = $current > 1;

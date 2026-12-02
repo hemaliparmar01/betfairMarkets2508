@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Users\Baseball;
 use App\Http\Controllers\Controller;
 use App\Models\BaseballMarket;
 use App\Models\BaseballMatch;
+use App\Services\MarketActivityLiquidity;
 use App\Services\MarketActivityTiming;
 use App\Services\MatchBackup;
 use Carbon\Carbon;
@@ -223,6 +224,7 @@ class BaseballSyncController extends Controller
             }
         }
 
+        $continuityHealth = [];
         foreach (($payloads['liveMap'] ?? []) as $payloadKey => $payload) {
             if (! isset($payload['openTimestamp'], $payload['team1'], $payload['team2']) || strtolower($payload['sport'] ?? 'baseball') !== 'baseball') {
                 continue;
@@ -275,10 +277,13 @@ class BaseballSyncController extends Controller
             $markets = $payload['markets'] ?? [];
             $tempMarketArray = [];
             $marketLiquidity = [];
+            $incomingBooks = [];
+            $continuityByMarket = [];
             $now = time();
 
             foreach ($markets as $market) {
                 $liquidityKey = $market['marketId'].'_'.$market['marketType'];
+                $incomingBooks[$liquidityKey][] = $market;
                 $marketLiquidity[$liquidityKey] = ($marketLiquidity[$liquidityKey] ?? 0)
                     + (float) ($market['backSize'] ?? 0)
                     + (float) ($market['laySize'] ?? 0);
@@ -332,7 +337,11 @@ class BaseballSyncController extends Controller
                 }
 
                 $previousMarket = prepareOddsMonitoring($previousMarket);
-                $market = updateOddsMonitoring($market, $previousMarket, $now);
+                $continuityByMarket[$marketKey] ??= MarketActivityLiquidity::continuity(
+                    $incomingBooks[$marketKey], $getSingleRecords['markets'][$marketKey] ?? [],
+                    $isLiveApi ? 'live' : 'prematch', $continuityHealth
+                );
+                $market = updateOddsMonitoring($market, $previousMarket, $now, continuity: $continuityByMarket[$marketKey]);
                 $previousBackOdds = $market['previousBackOdds'];
                 $currentOdds = $market['currentBackOdds'];
                 $initialBackOdds = (float) ($market['initialBackOdds'] ?? 0);

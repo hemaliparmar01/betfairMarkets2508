@@ -9,6 +9,7 @@ use App\Jobs\PublishHorseRacingOdds;
 use App\Models\HorseRacingMarket;
 use App\Models\HorseRacingMatch;
 use App\Services\HorseRacingOddsStream;
+use App\Services\MarketActivityLiquidity;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Log;
@@ -120,6 +121,7 @@ class HorseRacingSyncController extends Controller
                     }
                 }
             }
+            $continuityHealth = [];
             foreach ($events as $raceId => $event) {
                 $key = 'horseracing|'.$raceId;
                 $before = $matches[$key] ?? null;
@@ -163,6 +165,14 @@ class HorseRacingSyncController extends Controller
                     }
                 }
                 $markets = [];
+                $incomingBooks = [];
+                $continuityByMarket = [];
+                foreach ($event['markets'] as $quote) {
+                    if (! isset($quote['marketId'], $quote['marketType'], $quote['runnerId'])) {
+                        continue;
+                    }
+                    $incomingBooks[$quote['marketId'].'_'.$quote['marketType']][] = $quote;
+                }
                 foreach ($event['markets'] as $runner) {
                     if (! isset($runner['marketId'], $runner['runnerId'], $runner['marketType']) || ! in_array($runner['marketType'], ['WIN', 'PLACE', 'EACH_WAY'], true)) {
                         continue;
@@ -170,9 +180,16 @@ class HorseRacingSyncController extends Controller
                     $marketKey = $runner['marketId'].'_'.$runner['marketType'];
                     $selectionKey = $runner['runnerId'].'|'.($runner['handicap'] ?? 0);
                     $previous = $before['markets'][$marketKey][$selectionKey] ?? [];
+                    $quote = $runner;
                     $runner = array_replace($previous, $runner);
+                    if (empty($quote['liquidity_session'])) {
+                        unset($runner['liquidity_session'], $runner['liquidity_feed']);
+                    }
+                    $continuityByMarket[$marketKey] ??= MarketActivityLiquidity::continuity(
+                        $incomingBooks[$marketKey], $before['markets'][$marketKey] ?? [], 'horse_prematch', $continuityHealth
+                    );
                     $hasPreviousOpening = hasMeaningfulOpeningOdds($previous);
-                    $runner = updateOddsMonitoring($runner, $previous, $now, true);
+                    $runner = updateOddsMonitoring($runner, $previous, $now, true, continuity: $continuityByMarket[$marketKey]);
                     $previous = $hasPreviousOpening ? $previous : [];
                     $current = $runner['currentBackOdds'];
                     $validQuote = $current > 1;

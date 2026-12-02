@@ -43,7 +43,7 @@ class BasketballController extends Controller
         $hasMore = $this->marketActivityHasMore;
         $nextPage = $this->marketActivityNextPage;
         if (request()->expectsJson()) {
-            return response()->json(['html' => view('users.sports.basketball.marketActivity', compact('marketActivites', 'getAllMarkets', 'hasMore', 'nextPage'))->fragment('basketballMarketRows'), 'has_more' => $hasMore, 'next_page' => $nextPage]);
+            return response()->json(['feed' => racingFeedHealth('prematch'), 'html' => view('users.sports.basketball.marketActivity', compact('marketActivites', 'getAllMarkets', 'hasMore', 'nextPage'))->fragment('basketballMarketRows'), 'has_more' => $hasMore, 'next_page' => $nextPage]);
         }
 
         return view('users.sports.basketball.marketActivity', compact('marketActivites', 'getAllMarkets', 'hasMore', 'nextPage'));

@@ -78,6 +78,7 @@ class SportsMatchCache extends MatchRecordCache
         $entry['_payload_bytes'] = strlen($encoded);
         $entry['_cache_updated_at'] = microtime(true);
         $entry['_market_activity'] = prepareMatchOddsMonitoring($match, marketActivitySummary: true);
+        $entry['_market_activity_books'] = MarketActivityLiquidity::summaries($match);
         $entry['_market_options'] = [];
         foreach ($match['markets'] ?? [] as $runners) {
             $runner = $runners[array_key_first($runners)] ?? [];
