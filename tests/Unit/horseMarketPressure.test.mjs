@@ -42,13 +42,20 @@ test('a mixed final-five result also displays NEUTRAL rather than a directional 
     assert.ok(html.includes('NEUTRAL'));
 });
 test('stale or missing observations never display zero activity or old pressure as live', () => {
-    for (const value of [null, { ...summary, status: 'stale' }, { ...summary, observed_at: (end - 200000) / 1000 }]) {
+    for (const value of [null, { ...summary, status: 'stale' }, { ...summary, observed_at: null }]) {
         const html = renderHorseMarketPressure(value, start, end - 100000);
         assert.ok(!html.includes('+45.45%'));
         assert.ok(!html.includes('0.00%'));
         assert.ok(html.includes('NO DATA'));
         assert.ok(html.includes('—'));
     }
+});
+test('a quiet delta runner retains server-validated estimates without inventing a new observation', () => {
+    const quiet = { ...summary, observed_at: (end - 291000) / 1000, validated_at: (end - 100000) / 1000 };
+    assert.equal(horsePressureStatus(quiet, start, end - 100000), 'final-five');
+    assert.ok(renderHorseMarketPressure(quiet, start, end - 100000).includes('+45.45%'));
+    assert.ok(!renderHorseMarketPressure(quiet, start, end - 100000).includes('Waiting for fresh provider updates.'));
+    assert.equal(horsePressureStatus(quiet, start, end - 24000), 'stale');
 });
 test('zero observed reductions are neutral with unavailable percentages instead of a fabricated ratio', () => {
     const quiet = { ...summary, total: { available: true, back_activity: 0, lay_activity: 0, net: null, back_percent: null, lay_percent: null, direction: 'NEUTRAL' } };

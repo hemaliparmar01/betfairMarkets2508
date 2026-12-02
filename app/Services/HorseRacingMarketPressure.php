@@ -7,6 +7,8 @@ class HorseRacingMarketPressure
     /**
      * Consume only fresh WebSocket observations. Totals use constant space per runner.
      * Only price-corroborated reductions count toward directional activity.
+     * Quiet delta books retain their comparison state while the same feed session is live.
+     * observed_at is the last real quote; validated_at is the latest feed-health validation.
      * Cancellations and best-price changes remain indistinguishable from consumption.
      *
      * @param  array<string, mixed>  $quote
@@ -51,7 +53,7 @@ class HorseRacingMarketPressure
             $identity = hash('xxh3', json_encode([2, $start, (string) ($quote['marketId'] ?? ''), (string) ($quote['runnerId'] ?? ''),
                 (float) ($quote['handicap'] ?? 0), (float) $point['liquidity_session'], $point['liquidity_book'] ?? null], JSON_THROW_ON_ERROR));
             $book = array_map('floatval', array_intersect_key($point, array_flip(['backOdds', 'layOdds', 'backSize', 'laySize'])));
-            if (($state['identity'] ?? '') !== $identity || $at - (float) ($state['at'] ?? 0) > 75) {
+            if (($state['identity'] ?? '') !== $identity) {
                 $state = ['identity' => $identity, 'start' => $start, 'session' => (float) $point['liquidity_session'], 'at' => $at, 'book' => $book,
                     'total' => self::emptyTotals($book['backOdds']), 'final_five' => self::emptyTotals($book['backOdds'])];
 
@@ -122,7 +124,7 @@ class HorseRacingMarketPressure
         $status = $start <= 0 || $now < $start - 600 ? 'waiting' : ($stopped ? 'stopped' : 'collecting');
         $known = ($state['start'] ?? null) === $start && isset($state['total'], $state['final_five']);
         $healthy = ($feed['state'] ?? '') === 'live' && (float) ($feed['session'] ?? 0) === (float) ($state['session'] ?? -1)
-            && $now - (float) ($state['at'] ?? 0) <= 75 && ($race['result_status'] ?? '') !== 'Finished'
+            && ($race['result_status'] ?? '') !== 'Finished'
             && ! in_array($race['market_status'] ?? 'OPEN', ['SUSPENDED', 'CLOSED'], true);
         if ($status !== 'waiting' && ! $stopped && $known) {
             $status = $healthy ? (($state['total']['observations'] ?? 0) > 0 ? 'monitoring' : 'collecting') : 'stale';
@@ -131,7 +133,7 @@ class HorseRacingMarketPressure
 
         return ['status' => $status, 'monitoring' => ! $stopped && in_array($status, ['monitoring', 'collecting'], true),
             'final_five' => $start > 0 && $now >= $start - 300, 'starts_at' => $start - 600, 'stops_at' => $start,
-            'observed_at' => $known ? $state['at'] : null,
+            'observed_at' => $known ? $state['at'] : null, 'validated_at' => $healthy ? $now : null,
             'total' => self::metrics($available ? $state['total'] : []),
             'last_five' => self::metrics($available ? $state['final_five'] : [])];
     }

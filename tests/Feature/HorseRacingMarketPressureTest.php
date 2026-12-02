@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Console\Commands\ListenBetfairOdds;
 use App\Http\Controllers\Users\HorseRacing\HorseRacingController;
 use App\Services\CustomerAuthService;
 use App\Services\HorseRacingMarketPressure as Pressure;
@@ -171,18 +172,15 @@ class HorseRacingMarketPressureTest extends TestCase
     }
 
     #[TestWith(['session'])]
-    #[TestWith(['gap'])]
     #[TestWith(['members'])]
     #[TestWith(['identity'])]
-    public function test_reconnect_gaps_membership_and_selection_changes_require_a_new_baseline(string $change): void
+    public function test_reconnect_membership_and_selection_changes_require_a_new_baseline(string $change): void
     {
         $quote = $this->quote(['backSize' => 1]);
         $feed = $this->feed();
         $now = self::START - 499;
         if ($change === 'session') {
             $quote['liquidity_session'] = $feed['session'] = 11;
-        } elseif ($change === 'gap') {
-            $now = self::START - 400;
         } elseif ($change === 'members') {
             $quote['liquidity_book'] = 'new-members';
         } else {
@@ -198,10 +196,59 @@ class HorseRacingMarketPressureTest extends TestCase
         $this->assertSame([], Pressure::observe($this->quote(['backSize' => -1]), $baseline, $this->race(), self::START - 499, $this->feed()));
         $this->assertSame([], Pressure::observe($this->quote(), $baseline, $this->race(), self::START - 499, ['state' => 'stale']));
         $state = Pressure::observe($this->quote(['backSize' => 9000]), $baseline, $this->race(), self::START - 499, $this->feed());
-        $result = Pressure::summary($state, $this->race(), self::START - 400, $this->feed());
+        $result = Pressure::summary($state, $this->race(), self::START - 400, ['state' => 'stale', 'session' => 10]);
         $this->assertSame('stale', $result['status']);
         $this->assertNull($result['total']['back_activity']);
         $this->assertNull($result['total']['net']);
+    }
+
+    public function test_quiet_delta_books_keep_accumulated_activity_and_compare_the_next_real_update(): void
+    {
+        $race = $this->race();
+        $state = $this->baseline(600);
+        $state = Pressure::observe($this->quote(['backSize' => 9000, 'backOdds' => 1.99]), $state, $race, self::START - 599, $this->feed());
+
+        $quiet = Pressure::summary($state, $race, self::START - 408, $this->feed());
+        $this->assertSame('monitoring', $quiet['status']);
+        $this->assertSame(1000.0, $quiet['total']['back_activity']);
+        $this->assertSame((float) (self::START - 599), $quiet['observed_at']);
+        $this->assertSame((float) (self::START - 408), $quiet['validated_at']);
+
+        $state = Pressure::observe($this->quote(['backSize' => 8500, 'backOdds' => 1.98]), $state, $race, self::START - 408, $this->feed());
+        $result = Pressure::summary($state, $race, self::START - 408, $this->feed());
+        $this->assertSame('monitoring', $result['status']);
+        $this->assertSame(1500.0, $result['total']['back_activity']);
+        $this->assertSame(100.0, $result['total']['net']);
+        $this->assertSame('stale', Pressure::summary($state, $race, self::START - 400, ['state' => 'disconnected'])['status']);
+    }
+
+    public function test_receiver_diagnostics_distinguish_missing_frames_from_rejected_frames_without_caching_quotes(): void
+    {
+        config(['cache.stores.redis.driver' => 'array']);
+        Cache::purge('redis');
+        $listener = app(ListenBetfairOdds::class);
+        $receive = new \ReflectionMethod($listener, 'recordRacingFeedHealth');
+        $frame = ['type' => 'delta', 'feed' => 'horse_prematch',
+            'meta' => ['seq' => 100, 'delta_seq' => 2, 'stale' => false],
+            'events' => ['1.123' => ['rows' => [['runner' => 'Private runner quote', 'backSize' => 10]]]]];
+        $this->assertTrue($receive->invoke($listener, $frame));
+        $accepted = Cache::store('redis')->get('Betfair:racing:frames:horse_prematch');
+        $this->assertSame(['accepted' => 1], $accepted['decisions']);
+        $this->assertSame(1, $accepted['events']);
+        $this->assertStringNotContainsString('Private runner quote', json_encode($accepted));
+
+        $this->assertFalse($receive->invoke($listener, $frame));
+        $duplicate = Cache::store('redis')->get('Betfair:racing:frames:horse_prematch');
+        $this->assertSame('duplicate_sequence', $duplicate['last_decision']);
+        $this->assertSame(1, $duplicate['decisions']['duplicate_sequence']);
+        $this->assertSame($accepted['last_accepted_at'], $duplicate['last_accepted_at']);
+
+        $frame['meta']['seq'] = 99;
+        $this->assertFalse($receive->invoke($listener, $frame));
+        $older = Cache::store('redis')->get('Betfair:racing:frames:horse_prematch');
+        $this->assertSame('older_sequence', $older['last_decision']);
+        $this->assertSame(['delta' => 3], $older['types']);
+        $this->assertSame(1, $older['decisions']['older_sequence']);
     }
 
     public function test_coalesced_websocket_observations_keep_both_additions_and_reductions(): void

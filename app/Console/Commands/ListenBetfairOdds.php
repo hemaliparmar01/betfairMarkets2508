@@ -64,6 +64,11 @@ class ListenBetfairOdds extends Command
 
     private float $connectionStartedAt = 0;
 
+    /** @var array<string, mixed> */
+    private array $horseFrameDiagnostics = [];
+
+    private float $lastHorseDiagnosticsWrite = 0;
+
     public function handle(): int
     {
         $lockSeconds = 120;
@@ -164,6 +169,8 @@ class ListenBetfairOdds extends Command
                 $transportTimer = EventLoop::repeat(5, fn () => $this->recordSocketHealth($socket));
                 $books = ['live' => [], 'prematch' => [], 'greyhounds' => [], 'horse_prematch' => []];
                 $this->feedSequences = [];
+                $this->horseFrameDiagnostics = [];
+                $this->lastHorseDiagnosticsWrite = 0;
                 $snapshotStarted = ['live' => false, 'prematch' => false, 'greyhounds' => false, 'horse_prematch' => false];
                 $snapshotChanges = ['live' => [], 'prematch' => [], 'greyhounds' => [], 'horse_prematch' => []];
 
@@ -507,6 +514,8 @@ class ListenBetfairOdds extends Command
                     Cache::store('redis')->put('Betfair:racing:feed:'.$feed, ['state' => $frame['meta']['stale'] ? 'stale' : 'live', 'at' => time()], 86400);
                 }
 
+                $this->recordHorseFrameDiagnostics($frame, $sequence < $previous ? 'older_sequence' : 'duplicate_sequence');
+
                 return false;
             }
             $this->feedSequences[$feed] = $sequence;
@@ -524,8 +533,36 @@ class ListenBetfairOdds extends Command
             return true;
         }
         Cache::store('redis')->put('Betfair:racing:feed:'.$feed, ['state' => $state, 'at' => time()], 86400);
+        $this->recordHorseFrameDiagnostics($frame, 'accepted');
 
         return true;
+    }
+
+    /** @param array<string, mixed> $frame */
+    private function recordHorseFrameDiagnostics(array $frame, string $decision): void
+    {
+        if (($frame['feed'] ?? '') !== 'horse_prematch' || ! in_array($frame['type'] ?? '', ['snapshot', 'delta', 'update'], true)) {
+            return;
+        }
+        $now = microtime(true);
+        $previousDecision = $this->horseFrameDiagnostics['last_decision'] ?? null;
+        $counts = $this->horseFrameDiagnostics['decisions'] ?? [];
+        $counts[$decision] = ($counts[$decision] ?? 0) + 1;
+        $types = $this->horseFrameDiagnostics['types'] ?? [];
+        $types[$frame['type']] = ($types[$frame['type']] ?? 0) + 1;
+        $this->horseFrameDiagnostics = [
+            'session' => $this->connectionStartedAt, 'last_received_at' => $now,
+            'last_accepted_at' => $decision === 'accepted' ? $now : ($this->horseFrameDiagnostics['last_accepted_at'] ?? null),
+            'last_decision' => $decision, 'decisions' => $counts, 'types' => $types,
+            'seq' => $frame['meta']['seq'] ?? null, 'delta_seq' => $frame['meta']['delta_seq'] ?? null,
+            'provider_received_at' => $frame['meta']['receivedAt'] ?? null,
+            'provider_stale' => $frame['meta']['stale'] ?? null, 'provider_age_ms' => $frame['meta']['age_ms'] ?? null,
+            'events' => count($frame['events'] ?? $frame['changed'] ?? $frame['liveMap'] ?? []),
+        ];
+        if ($now - $this->lastHorseDiagnosticsWrite >= 5 || $decision !== $previousDecision) {
+            Cache::store('redis')->put('Betfair:racing:frames:horse_prematch', $this->horseFrameDiagnostics, 86400);
+            $this->lastHorseDiagnosticsWrite = $now;
+        }
     }
 
     /**

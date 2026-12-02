@@ -7,7 +7,8 @@ export function horsePressureStatus(summary, startTime, now = Date.now()) {
     if (!Number.isFinite(start) || now < start - 600000) return 'waiting';
     if (now >= start) return 'stopped';
     if (!summary || summary.status === 'collecting' || summary.status === 'waiting') return 'collecting';
-    if (summary.status === 'stale' || summary.observed_at == null || !Number.isFinite(Number(summary.observed_at)) || now / 1000 - Number(summary.observed_at) > 75) return 'stale';
+    const validatedAt = Number(summary.validated_at ?? summary.observed_at);
+    if (summary.status === 'stale' || summary.observed_at == null || !Number.isFinite(validatedAt) || now / 1000 - validatedAt > 75) return 'stale';
     return now >= start - 300000 ? 'final-five' : 'monitoring';
 }
 
