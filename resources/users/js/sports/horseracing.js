@@ -390,6 +390,7 @@ if (horseDetail) {
     let detail = JSON.parse(horseDetail.dataset.horsePayload);
     let selectedMarket = 'WIN';
     let timer = null; let loading = false; let queued = false;
+    let redirecting = false;
     const lastPrices = new Map(); const lastBadges = new Map();
     const escapeHorse = value => String(value ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
     const price = value => Number(value)>0 ? Number(value).toFixed(2) : '—';
@@ -483,17 +484,29 @@ if (horseDetail) {
         countdown();
     }
     async function refreshDetail() {
+        if (redirecting) return;
         if (loading || document.visibilityState !== 'visible') { queued = true; return; }
         loading = true;
         try {
             const response = await fetch(horseDetail.dataset.horseUrl, {headers:{Accept:'application/json'},cache:'no-store'});
+            if (estimatedPressure && [404, 410].includes(response.status)) {
+                const homeUrl = horseDetail.querySelector('[data-horse-home]')?.href;
+                if (homeUrl) {
+                    redirecting = true;
+                    queued = false;
+                    clearTimeout(timer);
+                    timer = null;
+                    window.location.replace(homeUrl);
+                    return;
+                }
+            }
             if (!response.ok) throw new Error((globalThis.bfTranslations?.["Unable to refresh race details."] ?? "Unable to refresh race details."));
             detail = await response.json(); liveBook.replay(); feedMonitor.update(detail.feed); renderRunners(); horseDetail.querySelector('[data-horse-error]').classList.add('hidden');
         } catch (error) { feedMonitor.failed(); const el = horseDetail.querySelector('[data-horse-error]'); el.textContent = error.message; el.classList.remove('hidden'); }
         finally { loading = false; if (queued) { queued = false; scheduleDetail(); } }
     }
     function scheduleDetail() {
-        if (timer !== null) return;
+        if (redirecting || timer !== null) return;
         const interval = 100;
         timer = setTimeout(()=>{timer=null;refreshDetail();},interval);
     }

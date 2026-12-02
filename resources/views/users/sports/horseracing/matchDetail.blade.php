@@ -4,7 +4,7 @@
 @section('content')
     @include('users.layout.sports')
     <section id="horseRaceDetail" data-horse-detail data-race-channel="sports.{{ $raceSport }}.live" data-race-sport="{{ $raceSport }}" data-market-chart-url="{{ env('CHART_API_KEY') }}" data-horse-url="{{ route($raceSport.'.matches.show', $match['id']) }}" data-horse-payload="{{ json_encode($detail) }}" class="min-w-0 pt-4 text-[var(--text-brand-70)] dark:text-[var(--text-on-primary)]">
-        <a href="{{ route($raceSport.'.home') }}" class="mb-4 inline-flex items-center gap-2 text-sm font-medium text-[rgb(var(--text-muted))] hover:text-[rgb(var(--primary))]">← {{ __('Back to '.$raceTitle) }}</a>
+        <a data-horse-home href="{{ route($raceSport.'.home') }}" class="mb-4 inline-flex items-center gap-2 text-sm font-medium text-[rgb(var(--text-muted))] hover:text-[rgb(var(--primary))]">← {{ __('Back to '.$raceTitle) }}</a>
         <div class="mb-4 rounded-lg border border-[var(--border-gray-200)] bg-[rgb(var(--surface))] p-4 shadow-sm dark:border-[rgb(var(--border))] dark:bg-[rgb(var(--surface))]">
             <div class="flex flex-wrap items-center justify-between gap-3">
                 <div class="flex items-center gap-3"><span class="text-2xl">{{ $raceSport === 'greyhounds' ? '🐕' : '🏇' }}</span><div><h1 class="text-xl font-bold" data-horse-course>{{ $match['team1'] }}</h1><p class="text-sm text-[rgb(var(--text-muted))]" data-horse-description>{{ $match['team2'] }}</p><p class="text-xs text-[rgb(var(--text-muted))]">{{ $match['country'] ?? '' }}</p></div></div>
@@ -31,6 +31,7 @@
                     </div>
                     <div class="flex items-center gap-2">
                         <span class="legend-arrow-down text-base">↓↓</span>
+                        @if ($raceSport === 'horseracing')<span class="legend-arrow-up text-base">↑↑</span>@endif
                         <span>{{ __('Large movement (5%+)') }}</span>
                     </div>
                     <div class="flex items-center gap-2">
@@ -47,24 +48,36 @@
                         <span class="px-2 py-0.5 rounded-full bg-[var(--surface-neutral-5)] text-[var(--text-success)] text-[10px] font-bold">-2.0%</span>
                         <span>{{ __('Change %') }}</span>
                     </div>
+                    @if ($raceSport !== 'horseracing')
                     <div class="flex items-center gap-2">
                         <svg width="40" height="16" viewBox="0 0 40 16" fill="none">
                             <path d="M2 12 L10 8 L18 10 L26 4 L34 6 L38 2" stroke="var(--text-success)" stroke-width="2" stroke-linecap="round" fill="none"/>
                         </svg>
                         <span>{{ __('Recent trend (last 30 seconds)') }}</span>
                     </div>
+                    @endif
                     <div class="flex items-center gap-2">
                         <span class="w-3 h-3 rounded-sm bg-[var(--surface-success)]"></span>
-                        <span>{{ __('Back pressure') }}</span>
+                        <span>{{ $raceSport === 'horseracing' ? __('Estimated BACK Activity') : __('Back pressure') }}</span>
                     </div>
                     <div class="flex items-center gap-2">
                         <span class="w-3 h-3 rounded-sm bg-[var(--surface-danger)]"></span>
-                        <span>{{ __('Lay pressure') }}</span>
+                        <span>{{ $raceSport === 'horseracing' ? __('Estimated LAY Activity') : __('Lay pressure') }}</span>
                     </div>
                     <div class="flex items-center gap-2">
                         <span class="w-3 h-3 rounded-full bg-[var(--surface-red-500)]"></span>
-                        <span>{{ __('1st Favourite') }}</span>
+                        <span>{{ $raceSport === 'horseracing' ? __('🥇 1st Favourite') : __('1st Favourite') }}</span>
                     </div>
+                    @if ($raceSport === 'horseracing')
+                    <div class="flex items-center gap-2">
+                        <span class="w-3 h-3 shrink-0 rounded-full bg-[var(--surface-warning-5)]"></span>
+                        <span>{{ __('🥈 2nd Favourite') }}</span>
+                    </div>
+                    <div class="flex items-center gap-2">
+                        <span class="w-3 h-3 shrink-0 rounded-full bg-[var(--surface-brand-10)]"></span>
+                        <span>{{ __('🥉 3rd Favourite') }}</span>
+                    </div>
+                    @endif
                 </div>
             </div>
 
@@ -381,6 +394,32 @@
 #horseRaceDetail .runner-name {overflow-wrap:anywhere}
 #horseRaceDetail .sparkline {max-width:100px}
 #horseRaceDetail .sparkline-path.flat {stroke-dasharray:2 2}
+#horseRaceDetail[data-race-sport="horseracing"] :is(.change-arrow, .legend-arrow-up, .legend-arrow-down) {
+    display: inline-block;
+    flex-shrink: 0;
+    font-size: 18px;
+    line-height: 1.25;
+}
+#horseRaceDetail[data-race-sport="horseracing"] :is(.change-arrow.up, .legend-arrow-up) {
+    animation: horse-arrow-up 1.4s ease-in-out infinite;
+}
+#horseRaceDetail[data-race-sport="horseracing"] :is(.change-arrow.down, .legend-arrow-down) {
+    animation: horse-arrow-down 1.4s ease-in-out infinite;
+}
+@keyframes horse-arrow-up {
+    0%, 100% { transform: translateY(1px); }
+    50% { transform: translateY(-3px); }
+}
+@keyframes horse-arrow-down {
+    0%, 100% { transform: translateY(-1px); }
+    50% { transform: translateY(3px); }
+}
+@media (prefers-reduced-motion: reduce) {
+    #horseRaceDetail[data-race-sport="horseracing"] :is(.change-arrow, .legend-arrow-up, .legend-arrow-down) {
+        animation: none;
+        transform: none;
+    }
+}
 </style>
 @endpush
 @push('js')
