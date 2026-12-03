@@ -9,6 +9,8 @@ class HorseRacingMarketPressure
      * Only price-corroborated reductions count toward directional activity.
      * Quiet delta books retain their comparison state while the same feed session is live.
      * observed_at is the last real quote; validated_at is the latest feed-health validation.
+     * Final-five changes are assigned by the incoming observation time, not an inferred trade time.
+     * Before monitoring, retain only the last book as a baseline; do not accumulate activity.
      * Cancellations and best-price changes remain indistinguishable from consumption.
      *
      * @param  array<string, mixed>  $quote
@@ -20,7 +22,7 @@ class HorseRacingMarketPressure
     public static function observe(array $quote, array $state, array $race, float $now, array $feed): array
     {
         $start = (int) ($race['timestamp'] ?? 0);
-        if ($start <= 0 || $now < $start - 600) {
+        if ($start <= 0) {
             return [];
         }
         if ($now >= $start) {
@@ -37,7 +39,7 @@ class HorseRacingMarketPressure
         foreach ($updates as $update) {
             $point = array_replace($quote, $update);
             $at = (float) ($point['observed_at'] ?? $now);
-            if ($at < $start - 600 || $at >= $start || $at > $now || $now - $at > 75
+            if ($at >= $start || $at > $now || $now - $at > 75
                 || (float) ($point['liquidity_session'] ?? 0) !== (float) ($feed['session'] ?? 0)
                 || ($point['liquidity_feed'] ?? '') !== 'horse_prematch') {
                 continue;
@@ -53,9 +55,9 @@ class HorseRacingMarketPressure
             $identity = hash('xxh3', json_encode([2, $start, (string) ($quote['marketId'] ?? ''), (string) ($quote['runnerId'] ?? ''),
                 (float) ($quote['handicap'] ?? 0), (float) $point['liquidity_session'], $point['liquidity_book'] ?? null], JSON_THROW_ON_ERROR));
             $book = array_map('floatval', array_intersect_key($point, array_flip(['backOdds', 'layOdds', 'backSize', 'laySize'])));
-            if (($state['identity'] ?? '') !== $identity) {
+            if (($state['identity'] ?? '') !== $identity || $at < $start - 600) {
                 $state = ['identity' => $identity, 'start' => $start, 'session' => (float) $point['liquidity_session'], 'at' => $at, 'book' => $book,
-                    'total' => self::emptyTotals($book['backOdds']), 'final_five' => self::emptyTotals($book['backOdds'])];
+                    'total' => self::emptyTotals($book['backOdds'], $book['layOdds']), 'final_five' => self::emptyTotals($book['backOdds'], $book['layOdds'])];
 
                 continue;
             }
@@ -71,10 +73,13 @@ class HorseRacingMarketPressure
                 'lay_added' => max(0, $book['laySize'] - $state['book']['laySize']),
             ];
             foreach (['total', 'final_five'] as $window) {
-                if ($window === 'final_five' && $state['at'] < $start - 300) {
-                    $state[$window] = self::emptyTotals($book['backOdds']);
+                if ($window === 'final_five' && $at < $start - 300) {
+                    $state[$window] = self::emptyTotals($book['backOdds'], $book['layOdds']);
 
                     continue;
+                }
+                if ($window === 'final_five' && $state['at'] < $start - 300) {
+                    $state[$window] = self::emptyTotals($state['book']['backOdds'], $state['book']['layOdds']);
                 }
                 foreach ($changes as $field => $value) {
                     $state[$window][$field] += $value;
@@ -84,6 +89,9 @@ class HorseRacingMarketPressure
                 }
                 $state[$window]['observations']++;
                 $state[$window]['last_odds'] = $book['backOdds'];
+                if ($backMove !== 0 || $layMove !== 0 || $changes['conflicts'] > 0) {
+                    $state[$window]['last_conflict'] = $changes['conflicts'] > 0;
+                }
             }
             $state['book'] = $book;
             $state['at'] = $at;
@@ -104,11 +112,11 @@ class HorseRacingMarketPressure
         return $point['backOdds'] > 1 && $point['layOdds'] >= $point['backOdds'] && $point['backSize'] >= 0 && $point['laySize'] >= 0;
     }
 
-    /** @return array<string, int|float> */
-    private static function emptyTotals(float $odds): array
+    /** @return array<string, int|float|bool> */
+    private static function emptyTotals(float $odds, float $layOdds): array
     {
         return ['back_activity' => 0.0, 'lay_activity' => 0.0, 'back_added' => 0.0, 'lay_added' => 0.0,
-            'first_odds' => $odds, 'last_odds' => $odds, 'conflicts' => 0.0, 'observations' => 0];
+            'first_odds' => $odds, 'first_lay_odds' => $layOdds, 'last_odds' => $odds, 'conflicts' => 0.0, 'last_conflict' => false, 'observations' => 0];
     }
 
     /**
@@ -134,6 +142,8 @@ class HorseRacingMarketPressure
         return ['status' => $status, 'monitoring' => ! $stopped && in_array($status, ['monitoring', 'collecting'], true),
             'final_five' => $start > 0 && $now >= $start - 300, 'starts_at' => $start - 600, 'stops_at' => $start,
             'observed_at' => $known ? $state['at'] : null, 'validated_at' => $healthy ? $now : null,
+            'baseline_back_odds' => $known ? $state['total']['first_odds'] : null,
+            'baseline_lay_odds' => $known ? ($state['total']['first_lay_odds'] ?? null) : null,
             'total' => self::metrics($available ? $state['total'] : []),
             'last_five' => self::metrics($available ? $state['final_five'] : [])];
     }
@@ -149,7 +159,8 @@ class HorseRacingMarketPressure
         $sum = ($back ?? 0) + ($lay ?? 0);
         $net = $available && $sum > 0 ? ($back - $lay) / $sum * 100 : null;
         $odds = ! $available ? null : ($totals['last_odds'] <=> $totals['first_odds']);
-        $mixed = $available && (($totals['conflicts'] ?? 0) > 0 || ($net !== null && (($net > 0 && $odds > 0) || ($net < 0 && $odds < 0))));
+        $mixed = $available && (($totals['last_conflict'] ?? (($totals['conflicts'] ?? 0) > 0))
+            || ($net !== null && (($net > 0 && $odds > 0) || ($net < 0 && $odds < 0))));
 
         return ['available' => $available, 'back_activity' => $back, 'lay_activity' => $lay,
             'back_added' => $available ? (float) $totals['back_added'] : null,

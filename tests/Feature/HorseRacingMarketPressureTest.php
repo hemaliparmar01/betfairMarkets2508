@@ -84,6 +84,8 @@ class HorseRacingMarketPressureTest extends TestCase
         $this->assertEqualsWithDelta(100, $result['total']['back_percent'] + $result['total']['lay_percent'], 0.00001);
         $this->assertSame('BACK', $result['total']['direction']);
         $this->assertFalse($result['total']['mixed']);
+        $this->assertSame(2.0, $result['baseline_back_odds']);
+        $this->assertSame(2.02, $result['baseline_lay_odds']);
     }
 
     #[TestWith([10000, 2000, 2.01, 2.03, 0, 8000, 'LAY', false])]
@@ -138,7 +140,10 @@ class HorseRacingMarketPressureTest extends TestCase
 
     public function test_monitoring_starts_at_ten_minutes_and_freezes_at_the_scheduled_start(): void
     {
-        $this->assertSame([], Pressure::observe($this->quote(), [], $this->race(), self::START - 601, $this->feed()));
+        $warm = Pressure::observe($this->quote(), [], $this->race(), self::START - 601, $this->feed());
+        $waiting = Pressure::summary($warm, $this->race(), self::START - 601, $this->feed());
+        $this->assertSame('waiting', $waiting['status']);
+        $this->assertFalse($waiting['total']['available']);
         $state = $this->baseline(600);
         $state = Pressure::observe($this->quote(['backSize' => 9000, 'backOdds' => 1.99]), $state, $this->race(), self::START - 599, $this->feed());
         $this->assertSame($state, Pressure::observe($this->quote(['backSize' => 0]), $state, $this->race(), self::START, $this->feed()));
@@ -148,16 +153,74 @@ class HorseRacingMarketPressureTest extends TestCase
         $this->assertSame(1000.0, $result['total']['back_activity']);
     }
 
-    public function test_final_five_minute_totals_do_not_assign_an_interval_crossing_the_boundary(): void
+    public function test_the_first_update_in_the_monitoring_window_uses_the_warm_websocket_baseline(): void
+    {
+        $state = Pressure::observe($this->quote(), [], $this->race(), self::START - 610, $this->feed());
+        $state = Pressure::observe($this->quote(['backSize' => 9000, 'backOdds' => 1.99]), $state, $this->race(), self::START - 600, $this->feed());
+        $result = Pressure::summary($state, $this->race(), self::START - 600, $this->feed());
+        $this->assertSame('monitoring', $result['status']);
+        $this->assertSame(1000.0, $result['total']['back_activity']);
+        $this->assertSame(100.0, $result['total']['net']);
+        $this->assertFalse($result['last_five']['available']);
+    }
+
+    public function test_final_five_direction_updates_back_mixed_back_lay_before_the_race_starts(): void
+    {
+        $state = $this->baseline(310);
+        $observations = [
+            [299, 9000, 10000, 1.99, 2.01, 'BACK', false],
+            [269, 8500, 10000, 2.00, 2.02, 'NEUTRAL', true],
+            [239, 8000, 10000, 1.98, 2.00, 'BACK', false],
+            [209, 8000, 7000, 2.02, 2.04, 'LAY', false],
+            [179, 3000, 7000, 1.97, 1.99, 'BACK', false],
+        ];
+        foreach ($observations as [$seconds, $backSize, $laySize, $backOdds, $layOdds, $direction, $mixed]) {
+            $at = self::START - $seconds;
+            $state = Pressure::observe($this->quote(compact('backSize', 'laySize', 'backOdds', 'layOdds')), $state, $this->race(), $at, $this->feed());
+            $summary = Pressure::summary($state, $this->race(), $at, $this->feed());
+            $this->assertTrue($summary['monitoring']);
+            $this->assertSame('monitoring', $summary['status']);
+            $this->assertSame($direction, $summary['last_five']['direction']);
+            $this->assertSame($mixed, $summary['last_five']['mixed']);
+        }
+        $this->assertSame(6500.0, $summary['last_five']['back_activity']);
+        $this->assertSame(3000.0, $summary['last_five']['lay_activity']);
+    }
+
+    public function test_final_five_minute_totals_update_on_the_first_observation_received_inside_the_window(): void
     {
         $state = $this->baseline(310);
         $state = Pressure::observe($this->quote(['backSize' => 9000, 'backOdds' => 1.99, 'layOdds' => 2.00]), $state, $this->race(), self::START - 299, $this->feed());
+        $first = Pressure::summary($state, $this->race(), self::START - 299, $this->feed());
+        $this->assertTrue($first['last_five']['available']);
+        $this->assertSame(1000.0, $first['last_five']['back_activity']);
+        $this->assertSame(100.0, $first['last_five']['net']);
         $state = Pressure::observe($this->quote(['backSize' => 8500, 'laySize' => 9900, 'backOdds' => 1.98, 'layOdds' => 2.01]), $state, $this->race(), self::START - 298, $this->feed());
         $result = Pressure::summary($state, $this->race(), self::START - 298, $this->feed());
         $this->assertTrue($result['final_five']);
         $this->assertSame(1500.0, $result['total']['back_activity']);
-        $this->assertSame(500.0, $result['last_five']['back_activity']);
+        $this->assertSame(1500.0, $result['last_five']['back_activity']);
         $this->assertSame(100.0, $result['last_five']['lay_activity']);
+    }
+
+    public function test_final_five_totals_exclude_earlier_activity_and_update_before_the_off(): void
+    {
+        $state = $this->baseline(400);
+        $state = Pressure::observe($this->quote(['backSize' => 9000, 'backOdds' => 1.99]), $state, $this->race(), self::START - 310, $this->feed());
+        $before = Pressure::summary($state, $this->race(), self::START - 301, $this->feed());
+        $this->assertSame(1000.0, $before['total']['back_activity']);
+        $this->assertFalse($before['last_five']['available']);
+
+        $state = Pressure::observe($this->quote(['backSize' => 8500, 'backOdds' => 1.98]), $state, $this->race(), self::START - 300, $this->feed());
+        $inside = Pressure::summary($state, $this->race(), self::START - 300, $this->feed());
+        $this->assertTrue($inside['monitoring']);
+        $this->assertSame(500.0, $inside['last_five']['back_activity']);
+        $this->assertSame(1500.0, $inside['total']['back_activity']);
+
+        $state = Pressure::observe($this->quote(['backSize' => 8000, 'backOdds' => 1.97]), $state, $this->race(), self::START - 33, $this->feed());
+        $last = Pressure::summary($state, $this->race(), self::START - 33, $this->feed());
+        $this->assertSame('monitoring', $last['status']);
+        $this->assertSame(1000.0, $last['last_five']['back_activity']);
     }
 
     public function test_rest_duplicate_out_of_order_and_late_backlog_updates_do_not_inflate_totals(): void

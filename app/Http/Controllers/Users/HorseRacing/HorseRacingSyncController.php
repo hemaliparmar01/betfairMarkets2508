@@ -198,7 +198,7 @@ class HorseRacingSyncController extends Controller
                     $runner = updateOddsMonitoring($runner, $previous, $now, true, continuity: $continuityByMarket[$marketKey]);
                     $runner['_estimated_pressure'] = HorseRacingMarketPressure::observe(
                         $quote + ['_observed_at' => $event['_received_at'] ?? $now], $previous['_estimated_pressure'] ?? [], $race, $now,
-                        $now >= $race['timestamp'] - 600 && $now < $race['timestamp']
+                        ! empty($quote['liquidity_session']) && $now < $race['timestamp']
                             ? ($continuityHealth['horse_prematch'] ??= racingFeedHealth('horse_prematch')) : []
                     );
                     $previous = $hasPreviousOpening ? $previous : [];

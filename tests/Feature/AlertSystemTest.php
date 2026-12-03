@@ -459,6 +459,61 @@ class AlertSystemTest extends TestCase
         Http::assertSentCount(1);
     }
 
+    #[TestWith([false])]
+    #[TestWith([true])]
+    public function test_como_cremonese_source_ocr_keeps_names_and_cup_without_requiring_a_cached_fixture(bool $hasFixture): void
+    {
+        config(['services.telegram.allow_unresolved_source' => true]);
+        if ($hasFixture) {
+            $this->fixture(['team1' => 'Como', 'team2' => 'Cremonese', 'tournament' => 'Coppa Italia']);
+        }
+        $customer = $this->customer(['popup_enabled' => false]);
+        Http::fake(['api.telegram.org/*' => Http::response(['ok' => true, 'result' => ['message_id' => 89]])]);
+        $text = <<<'OCR'
+Status: Accepted
+|
+RY Football. Coppa Italia
+@e 02 Dec 2026 (21:45)
+Como 0:0 & Cremonese
+S77
+0:0
+Total. Over (0.5). 1st half 1.525
+LIVE time elapsed: 17:44
+Status: Accepted
+Status:
+Accepted
+«Li
+RY ootball. Coppa italia
+F
+ee 02 Dec 2026 (21:45)
+Como 0:0 & Cremonese
+0:0
+Total. Over (0.5). 1st half 1.525
+LIVE time elapsed: 17:44
+Status:
+Accepted
+A goal in the first half
+OCR;
+        $message = [...$this->source($text), 'message_id' => 4963];
+
+        $id = app(AlertService::class)->source($message);
+
+        $this->assertNotNull($id);
+        $payload = json_decode(DB::table('alerts')->find($id)->payload, true);
+        $this->assertSame('Como vs Cremonese', $payload['match']);
+        $this->assertSame('Coppa Italia', $payload['league']);
+        $this->assertSame('0 - 0', $payload['score']);
+        $this->assertSame(17, (int) $payload['minute']);
+        $this->assertNull($payload['context']['betfair_back'] ?? null);
+        app(AlertService::class)->deliver($this->delivery($id, $customer));
+        Http::assertSent(fn ($request): bool => str_contains($request['text'], 'Match: Como vs Cremonese')
+            && str_contains($request['text'], 'League: Coppa Italia')
+            && str_contains($request['text'], "Time: 17' min")
+            && ! str_contains($request['text'], 'Match: —'));
+        $this->assertSame($id, app(AlertService::class)->source($message));
+        Http::assertSentCount(1);
+    }
+
     public function test_temporary_source_mode_delivers_placeholders_without_a_fixture_and_deduplicates_edits(): void
     {
         config(['services.telegram.allow_unresolved_source' => true]);

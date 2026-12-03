@@ -129,6 +129,36 @@ class HorseRacingRealtimeTest extends TestCase
         $this->assertSame(0, Redis::zcard('HorseRacing:persistence:pending'));
     }
 
+    public function test_pressure_changes_are_broadcast_in_both_directions_before_scheduled_start(): void
+    {
+        Cache::store('redis')->put('Betfair:racing:connection', ['state' => 'connected', 'at' => time(), 'session' => 10]);
+        Cache::store('redis')->put('Betfair:racing:feed:horse_prematch', ['state' => 'live', 'at' => time()]);
+        $fixture = $this->event(2.0);
+        $fixture['openTimestamp'] = gmdate('c', time() + 240);
+        $fixture['markets'][0] = array_replace($fixture['markets'][0], [
+            'backSize' => 10000, 'laySize' => 10000, 'layOdds' => 2.02,
+            'liquidity_session' => 10, 'liquidity_feed' => 'horse_prematch',
+        ]);
+        $this->process(1, $fixture);
+        (new PublishHorseRacingOdds)->handle(app(HorseRacingOddsStream::class));
+
+        foreach ([[2, 9000, 10000, 1.99, 2.01, 'BACK'], [3, 9000, 7000, 2.03, 2.05, 'LAY']] as [$sequence, $backSize, $laySize, $backOdds, $layOdds, $direction]) {
+            $fixture['markets'][0] = array_replace($fixture['markets'][0], compact('backSize', 'laySize', 'backOdds', 'layOdds'));
+            $this->process($sequence, $fixture);
+            (new PublishHorseRacingOdds)->handle(app(HorseRacingOddsStream::class));
+            $version = $this->race()['_odds_version'];
+            Event::assertDispatched(HorseRacingOddsUpdated::class, static function ($event) use ($version, $direction): bool {
+                $summary = $event->race['runners'][0]['estimated_pressure'];
+
+                return $event->race['version'] === $version && $summary['status'] === 'monitoring'
+                    && $summary['stops_at'] > $event->race['sent_at']
+                    && $summary['last_five']['available'] && $summary['last_five']['direction'] === $direction;
+            });
+        }
+        $this->assertSame(0, Redis::zcard('HorseRacing:broadcast:pending'));
+        $this->assertDatabaseCount('horse_racing_matches', 0);
+    }
+
     public function test_real_redis_queue_round_trip_processes_the_race_without_database_writes(): void
     {
         Bus::fake()->except([ProcessBetfairOdds::class]);
@@ -298,8 +328,11 @@ class HorseRacingRealtimeTest extends TestCase
         $runner = array_values($race['markets']['456_WIN'])[0];
         $race['markets']['456_WIN'] = array_map(fn ($id) => array_replace($runner, ['runnerId' => (string) $id, 'runner' => str_repeat('Horse ', 30), 'backOddsHistory' => array_fill(0, 1000, ['odds' => 2.4])]), range(1, 80));
         $packets = app(HorseRacingOddsStream::class)->packets($race);
-        $this->assertCount(20, $packets);
-        foreach ($packets as $packet) {
+        $this->assertGreaterThan(1, count($packets));
+        $this->assertSame(array_map('strval', range(1, 80)), array_column(array_merge(...array_column($packets, 'runners')), 'runnerId'));
+        foreach ($packets as $part => $packet) {
+            $this->assertSame($part, $packet['part']);
+            $this->assertSame(count($packets), $packet['parts']);
             $this->assertArrayNotHasKey('backOddsHistory', $packet['runners'][0]);
             $this->assertLessThan(8500, strlen(json_encode(json_encode($packet))));
         }

@@ -455,16 +455,17 @@ class AlertService
         if (! $hasTeams) {
             $cardText = preg_replace('/^(\h*[\p{L}][^\n]*?)\n\h*(\((?:Women|W|Men|M)\))(?=\h|\n|$)/imu', '$1 $2', $text);
             $cardText = preg_replace('/^(\h*[\p{L}][\p{L} .\x{2019}-]+)\n\h*(United|City|Town|Athletic|Hotspur)\h+(?=\d{1,2}\h*[:–-]\h*\d{1,2})/imu', '$1 $2 ', $cardText);
-            $hasTeams = preg_match('/^\h*([\p{L}][^\n:]+?)\h+\d{1,2}\h*[:–-]\h*\d{1,2}\h+([\p{L}][^\n:]+?)(?:\n([\p{L}][\p{L} .-]+)(?=\n\h*\d))?\h*$/mu', $cardText, $teams);
+            $hasTeams = preg_match('/^\h*([\p{L}][^\n:]+?)\h+\d{1,2}\h*[:–-]\h*\d{1,2}\h+[\p{P}\p{S}\h]*([\p{L}][^\n:]+?)(?:\n([\p{L}][\p{L} .-]+)(?=\n\h*\d))?\h*$/mu', $cardText, $teams);
             if ($hasTeams && isset($teams[3])) {
                 $teamPairs[] = [trim($teams[1].' '.$teams[3]), trim($teams[2])];
                 $teams[2] .= ' '.$teams[3];
             }
         }
         if (! $hasLeague) {
-            $hasLeague = preg_match('/^\h*Football[.\h]+(?:[^\n.]+\.\h+)?([^\n]+)$/mi', $text, $league);
+            $leagueCardText = preg_replace('/^\h*[\p{L}\p{N}\p{P}\p{S}]{1,3}\h+(?=Football[.\h])/imu', '', $text);
+            $hasLeague = preg_match('/^\h*Football[.\h]+(?:[^\n.]+\.\h+)?([^\n]+)$/mi', $leagueCardText, $league);
             if ($hasLeague && preg_match('/^(?:Women|Men)\h*\.?$/iu', trim($league[1]))) {
-                $hasLeague = preg_match('/^\h*Football[.\h]+([^\n]+)$/mi', $text, $league);
+                $hasLeague = preg_match('/^\h*Football[.\h]+([^\n]+)$/mi', $leagueCardText, $league);
             }
         }
         if (! $hasTeams && $goal && ! empty($message['reply_message_id'])) {

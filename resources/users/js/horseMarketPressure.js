@@ -1,3 +1,5 @@
+import { horseOddsMovement } from './horseOddsMovement.js';
+
 const translate = value => globalThis.bfTranslations?.[value] ?? value;
 const escape = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
 
@@ -12,41 +14,43 @@ export function horsePressureStatus(summary, startTime, now = Date.now()) {
     return now >= start - 300000 ? 'final-five' : 'monitoring';
 }
 
-export function renderHorseMarketPressure(summary, startTime, now = Date.now()) {
+export function renderHorseMarketPressure(summary, startTime, now = Date.now(), runner = null) {
     const status = horsePressureStatus(summary, startTime, now);
-    const active = ['monitoring', 'final-five', 'stopped'].includes(status);
+    if (status === 'stopped') {
+        return `<div class="rounded-lg border border-[var(--border-control)] p-2 text-xs text-[rgb(var(--text-muted))]" data-pressure-status="stopped">${escape(translate('Pre-race monitoring ended'))}</div>`;
+    }
+    const active = ['monitoring', 'final-five'].includes(status);
+    const stopsAt = Number(summary?.stops_at) > 0 ? Number(summary.stops_at) * 1000 : Date.parse(startTime);
+    const finalFive = status === 'stopped' || (Number.isFinite(stopsAt) && now >= stopsAt - 300000);
     const metrics = active ? summary?.total : null;
-    const amount = value => value !== null && value !== undefined && Number.isFinite(Number(value)) ? Number(value).toLocaleString(undefined, { maximumFractionDigits: 2 }) : '—';
-    const percent = (value, signed = false, digits = 2) => value !== null && value !== undefined && Number.isFinite(Number(value))
-        ? `${signed && Number(value) > 0 ? '+' : ''}${Number(value).toFixed(digits)}%` : translate('NO DATA');
-    const windowPercent = (window, field, signed = false, digits = 2) => window?.mixed ? translate('NEUTRAL') : percent(window?.[field], signed, digits);
-    const direction = metrics?.available ? metrics.direction : 'NEUTRAL';
+    const available = metrics?.available === true;
+    const amount = value => value !== null && value !== undefined && Number.isFinite(Number(value))
+        ? Number(value).toLocaleString(undefined, { maximumFractionDigits: 2 }) : '—';
+    const percent = (value, signed = false, digits = 1) => value !== null && value !== undefined && Number.isFinite(Number(value))
+        ? `${signed && Number(value) > 0 ? '+' : ''}${Number(value).toFixed(digits)}%` : '—';
+    const back = Number(metrics?.back_activity);
+    const lay = Number(metrics?.lay_activity);
+    const sum = back + lay;
+    const hasActivity = available && metrics.back_activity != null && metrics.lay_activity != null
+        && Number.isFinite(back) && back >= 0 && Number.isFinite(lay) && lay >= 0 && Number.isFinite(sum) && sum > 0;
+    const backShare = hasActivity ? back / sum * 100 : null;
+    const layShare = hasActivity ? lay / sum * 100 : null;
+    const mixed = available && metrics.mixed;
+    const movement = horseOddsMovement(runner ? { ...runner, estimated_pressure: summary } : null);
+    const priceOnly = status !== 'stale' && status !== 'waiting' && !hasActivity && Boolean(movement.arrow);
+    const direction = priceOnly ? (movement.direction === 'down' ? 'BACK' : 'LAY') : available && !mixed ? metrics.direction : 'NEUTRAL';
+    const trend = priceOnly ? (direction === 'BACK' ? 'BACK lean (odds)' : 'LAY lean (odds)')
+        : !available ? 'NO DATA' : direction === 'BACK' ? 'BACK TREND' : direction === 'LAY' ? 'LAY TREND' : 'NEUTRAL';
     const color = direction === 'BACK' ? 'var(--text-success)' : direction === 'LAY' ? 'var(--text-danger)' : 'var(--text-brand-30-2)';
-    const labels = {
-        waiting: 'Monitoring starts 10 minutes before scheduled start.',
-        collecting: 'Waiting for two fresh updates.',
-        stale: 'Waiting for fresh provider updates.',
-        stopped: 'Stopped at scheduled start',
-        'final-five': 'Since monitoring began',
-        monitoring: 'Since monitoring began',
-    };
-    const row = (label, value) => `<div class="flex justify-between gap-2"><span>${escape(translate(label))}</span><b>${escape(value)}</b></div>`;
-    const backWidth = !metrics?.mixed && metrics?.back_percent != null ? Math.max(0, Math.min(100, Number(metrics.back_percent))) : 0;
-    const layWidth = !metrics?.mixed && metrics?.lay_percent != null ? Math.max(0, Math.min(100, Number(metrics.lay_percent))) : 0;
-    const trend = direction === 'BACK' ? 'BACK TREND' : direction === 'LAY' ? 'LAY TREND' : 'NEUTRAL';
-    return `<div class="space-y-2 rounded-lg border border-[var(--border-control)] bg-[rgb(var(--surface))] p-2 text-xs" data-pressure-status="${status}">
-        <div class="font-semibold">${escape(translate('Estimated Market Pressure'))}</div>
-        <div class="text-[rgb(var(--text-muted))]">${escape(translate(labels[status]))}</div>
-        ${status === 'final-five' ? `<div class="font-semibold text-[var(--text-amber-700)]">${escape(translate('Final 5 minutes'))}</div>` : ''}
-        <div class="grid grid-cols-2 gap-2"><div><span class="font-semibold text-[var(--text-success)]">${escape(translate('Estimated BACK Activity'))}</span><b class="block text-sm">${escape(amount(metrics?.back_activity))}</b></div><div><span class="font-semibold text-[var(--text-danger)]">${escape(translate('Estimated LAY Activity'))}</span><b class="block text-sm">${escape(amount(metrics?.lay_activity))}</b></div></div>
-        <div class="flex h-2 overflow-hidden rounded-full bg-[var(--border-control)]" aria-hidden="true"><div style="width:${backWidth}%;background:var(--text-success)"></div><div style="width:${layWidth}%;background:var(--text-danger)"></div></div>
-        <div class="flex justify-between gap-2"><span>${escape(translate('BACK Percentage'))} ${escape(windowPercent(metrics, 'back_percent', false, 1))}</span><span>${escape(windowPercent(metrics, 'lay_percent', false, 1))} ${escape(translate('LAY Percentage'))}</span></div>
-        <div class="border-t border-[var(--border-control)] pt-2"><div class="flex justify-between gap-2 font-bold" style="color:${color}"><span>${escape(translate('Net Market Pressure'))}</span><span class="text-sm">${escape(windowPercent(metrics, 'net', true))}</span></div><span class="font-semibold" style="color:${color}" aria-label="${escape(translate('Market Direction'))}">${escape(translate(trend))}</span></div>
-        ${metrics?.mixed ? `<p class="text-[var(--text-amber-700)]">${escape(translate('Mixed signal: odds movement opposes estimated activity.'))}</p>` : ''}
-        ${metrics?.available && metrics.net === null && !metrics.mixed ? `<p>${escape(translate('No price-supported liquidity reductions yet.'))}</p>` : ''}
-        ${row('Liquidity added for BACK', amount(metrics?.back_added))}
-        ${row('Liquidity added for LAY', amount(metrics?.lay_added))}
-        ${['final-five', 'stopped'].includes(status) ? `<div class="border-t border-[var(--border-control)] pt-1"><b>${escape(translate('Final 5 minutes'))}</b>${row('Estimated BACK Activity', amount(summary?.last_five?.back_activity))}${row('Estimated LAY Activity', amount(summary?.last_five?.lay_activity))}${row('Net Market Pressure', windowPercent(summary?.last_five, 'net', true))}${row('Market Direction', summary?.last_five?.available ? summary.last_five.direction : 'NEUTRAL')}</div>` : ''}
-        <p class="text-[rgb(var(--text-muted))]">${escape(translate('Estimated liquidity-based trend, not confirmed matched volume.'))}</p>
+    const priceTrend = status !== 'stale' && movement.arrow
+        ? movement.direction === 'down' ? 'Odds shortening' : 'Odds drifting' : null;
+    return `<div class="space-y-2 rounded-lg border border-[var(--border-control)] bg-[rgb(var(--surface))] p-2 text-xs" data-pressure-status="${status}" data-pressure-mode="${hasActivity ? 'activity' : priceOnly ? 'odds' : 'unavailable'}">
+        <div class="flex flex-wrap items-center justify-between gap-1"><b>${escape(translate('Estimated Market Pressure'))}</b>${hasActivity ? `<span class="rounded bg-[var(--border-control)] px-1.5 py-0.5 text-[10px] text-[rgb(var(--text-muted))]">${escape(translate('System unit'))}</span>` : ''}</div>
+        ${finalFive || status === 'stale' || (mixed && hasActivity) ? `<div class="flex flex-wrap items-center justify-between gap-2 text-[10px] text-[rgb(var(--text-muted))]">${finalFive ? `<b>${escape(translate('Final 5 minutes'))}</b>` : ''}${status === 'stale' ? `<span>${escape(translate('Updates delayed'))}</span>` : mixed && hasActivity ? `<span>${escape(translate('Mixed'))}</span>` : ''}</div>` : ''}
+        ${priceTrend ? `<div class="font-semibold" style="color:${movement.direction === 'down' ? 'var(--text-success)' : 'var(--text-danger)'}">${movement.arrow} ${escape(translate(priceTrend))}</div>` : ''}
+        ${hasActivity ? `<div class="grid grid-cols-2 gap-2"><div class="text-[var(--text-success)]"><b>BACK</b><strong class="block text-lg tabular-nums">${escape(amount(metrics?.back_activity))}</strong></div><div class="text-right text-[var(--text-danger)]"><b>LAY</b><strong class="block text-lg tabular-nums">${escape(amount(metrics?.lay_activity))}</strong></div></div>
+        <div class="flex h-2 overflow-hidden rounded-full bg-[var(--border-control)]" aria-hidden="true"><div style="width:${backShare ?? 0}%;background:var(--text-success)"></div><div style="width:${layShare ?? 0}%;background:var(--text-danger)"></div></div>
+        <div class="flex justify-between text-[10px] text-[rgb(var(--text-muted))]" aria-label="${escape(translate('Activity split'))}"><span>BACK ${escape(percent(backShare))}</span><span>LAY ${escape(percent(layShare))}</span></div>` : ''}
+        <div class="flex items-center justify-between gap-2 border-t border-[var(--border-control)] pt-2 font-bold" style="color:${color}" aria-label="${escape(translate(priceOnly ? priceTrend : 'Net Market Pressure'))}"><span>${escape(translate(trend))}</span>${hasActivity ? `<span class="text-sm tabular-nums">${escape(percent(mixed ? null : metrics?.net, true, 2))}</span>` : ''}</div>
     </div>`;
 }
