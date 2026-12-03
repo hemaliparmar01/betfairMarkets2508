@@ -37,14 +37,16 @@ export function renderHorseMarketPressure(summary, startTime, now = Date.now(), 
     const layShare = hasActivity ? lay / sum * 100 : null;
     const mixed = available && metrics.mixed;
     const movement = horseOddsMovement(runner ? { ...runner, estimated_pressure: summary } : null);
-    const priceOnly = status !== 'stale' && status !== 'waiting' && !hasActivity && Boolean(movement.arrow);
+    const priceEligible = status !== 'stale' && summary?.status !== 'stale';
+    const earlyNeutral = status === 'waiting' && priceEligible && movement.current > 1 && movement.baseline > 1 && !movement.arrow;
+    const priceOnly = priceEligible && !hasActivity && Boolean(movement.arrow);
     const direction = priceOnly ? (movement.direction === 'down' ? 'BACK' : 'LAY') : available && !mixed ? metrics.direction : 'NEUTRAL';
     const trend = priceOnly ? (direction === 'BACK' ? 'BACK lean (odds)' : 'LAY lean (odds)')
-        : !available ? 'NO DATA' : direction === 'BACK' ? 'BACK TREND' : direction === 'LAY' ? 'LAY TREND' : 'NEUTRAL';
+        : !available && !earlyNeutral ? 'NO DATA' : direction === 'BACK' ? 'BACK TREND' : direction === 'LAY' ? 'LAY TREND' : 'NEUTRAL';
     const color = direction === 'BACK' ? 'var(--text-success)' : direction === 'LAY' ? 'var(--text-danger)' : 'var(--text-brand-30-2)';
-    const priceTrend = status !== 'stale' && movement.arrow
+    const priceTrend = priceEligible && movement.arrow
         ? movement.direction === 'down' ? 'Odds shortening' : 'Odds drifting' : null;
-    return `<div class="space-y-2 rounded-lg border border-[var(--border-control)] bg-[rgb(var(--surface))] p-2 text-xs" data-pressure-status="${status}" data-pressure-mode="${hasActivity ? 'activity' : priceOnly ? 'odds' : 'unavailable'}">
+    return `<div class="space-y-2 rounded-lg border border-[var(--border-control)] bg-[rgb(var(--surface))] p-2 text-xs" data-pressure-status="${status}" data-pressure-mode="${hasActivity ? 'activity' : priceOnly || earlyNeutral ? 'odds' : 'unavailable'}">
         <div class="flex flex-wrap items-center justify-between gap-1"><b>${escape(translate('Estimated Market Pressure'))}</b>${hasActivity ? `<span class="rounded bg-[var(--border-control)] px-1.5 py-0.5 text-[10px] text-[rgb(var(--text-muted))]">${escape(translate('System unit'))}</span>` : ''}</div>
         ${finalFive || status === 'stale' || (mixed && hasActivity) ? `<div class="flex flex-wrap items-center justify-between gap-2 text-[10px] text-[rgb(var(--text-muted))]">${finalFive ? `<b>${escape(translate('Final 5 minutes'))}</b>` : ''}${status === 'stale' ? `<span>${escape(translate('Updates delayed'))}</span>` : mixed && hasActivity ? `<span>${escape(translate('Mixed'))}</span>` : ''}</div>` : ''}
         ${priceTrend ? `<div class="font-semibold" style="color:${movement.direction === 'down' ? 'var(--text-success)' : 'var(--text-danger)'}">${movement.arrow} ${escape(translate(priceTrend))}</div>` : ''}

@@ -11,9 +11,12 @@ export function analyzeHorseChange(previous, current) {
 
 export function horseOddsMovement(runner, side = 'back') {
     const current = Number(side === 'back' ? runner?.currentBackOdds ?? runner?.backOdds : runner?.layOdds);
+    const history = side === 'back' ? runner?.backOddsHistory ?? runner?.history : null;
+    const opening = Array.isArray(history) ? history.map(point => Number(point?.odds)).find(value => Number.isFinite(value) && value > 1) : null;
     const baseline = [
-        runner?.estimated_pressure?.[`baseline_${side}_odds`],
+        runner?.estimated_pressure?.status === 'waiting' ? null : runner?.estimated_pressure?.[`baseline_${side}_odds`],
         side === 'back' ? runner?.initialBackOdds : runner?.initialLayOdds,
+        opening,
         side === 'back' ? runner?.previousBackOdds : runner?.previousLayOdds,
     ].map(Number).find(value => Number.isFinite(value) && value > 1);
     return { ...analyzeHorseChange(baseline, current), baseline, current };

@@ -190,3 +190,45 @@ test('delayed data cannot use the odds fallback to disguise missing live observa
     assert.ok(!html.includes('LAY lean (odds)'));
     assert.ok(!html.includes('>0</strong>'));
 });
+
+test('two hours before start, existing API odds provide an early lean without activity amounts', () => {
+    const early = { status: 'waiting', baseline_back_odds: 5.9, total: { available: false } };
+    const now = end - 7200000;
+    const back = renderHorseMarketPressure(early, start, now, { initialBackOdds: 6, currentBackOdds: 5.9 });
+    assert.ok(back.includes('BACK lean (odds)'));
+    assert.ok(back.includes('Odds shortening'));
+    assert.ok(!back.includes('NO DATA'));
+    assert.ok(!back.includes('System unit'));
+    assert.ok(!back.includes('width:'));
+    const lay = renderHorseMarketPressure(early, start, now + 1000, { initialBackOdds: 6, currentBackOdds: 6.4 });
+    assert.ok(lay.includes('LAY lean (odds)'));
+    assert.ok(lay.includes('Odds drifting'));
+});
+
+test('early history supports a reading when the API has no opening field; unchanged odds stay neutral', () => {
+    const runner = { currentBackOdds: 5.9, backOddsHistory: [{ odds: null }, { odds: 6.2 }, { odds: 5.9 }] };
+    const html = renderHorseMarketPressure(null, start, end - 7200000, runner);
+    assert.ok(html.includes('BACK lean (odds)'));
+    const neutral = renderHorseMarketPressure(null, start, end - 7200000, { initialBackOdds: 6, currentBackOdds: 6 });
+    assert.ok(neutral.includes('NEUTRAL'));
+    assert.ok(!neutral.includes('NO DATA'));
+    const missing = renderHorseMarketPressure(null, start, end - 7200000, { currentBackOdds: 6 });
+    assert.ok(missing.includes('NO DATA'));
+});
+
+test('the early reading transitions to ten-minute accumulated activity and still stops at scheduled start', () => {
+    const runner = { initialBackOdds: 6, currentBackOdds: 5.9 };
+    assert.ok(renderHorseMarketPressure(null, start, end - 7200000, runner).includes('BACK lean (odds)'));
+    const live = { ...summary, observed_at: (end - 500000) / 1000 };
+    const html = renderHorseMarketPressure(live, start, end - 500000, runner);
+    assert.ok(html.includes('data-pressure-mode="activity"'));
+    assert.ok(html.includes('+45.45%'));
+    assert.ok(!html.includes('BACK lean (odds)'));
+    assert.ok(renderHorseMarketPressure(live, start, end, runner).includes('Pre-race monitoring ended'));
+});
+
+test('explicit delayed status cannot masquerade as an early odds reading', () => {
+    const html = renderHorseMarketPressure({ status: 'stale' }, start, end - 7200000, { initialBackOdds: 6, currentBackOdds: 5.9 });
+    assert.ok(html.includes('NO DATA'));
+    assert.ok(!html.includes('BACK lean (odds)'));
+});
