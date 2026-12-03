@@ -420,6 +420,16 @@
         transform: none;
     }
 }
+/* Reserve live content space; price-only, collecting and active cards share a footprint. */
+#horseRaceDetail #runners-container { overflow-anchor: none; }
+#horseRaceDetail .odd-box { transition-property: background-color, color, border-color; }
+#horseRaceDetail .odd-value { min-height: 24px; font-variant-numeric: tabular-nums; }
+#horseRaceDetail [data-odds-history-scroll] { height: 96px; overflow-anchor: none; }
+#horseRaceDetail .market-chart-slot { height: 48px; }
+#horseRaceDetail .market-chart-slot img { display: block; width: 100%; height: 48px; object-fit: contain; }
+#horseRaceDetail[data-race-sport="horseracing"] .runner-row { min-height: 300px; }
+#horseRaceDetail[data-race-sport="horseracing"] .pressure-container { min-height: 260px; font-variant-numeric: tabular-nums; }
+#horseRaceDetail[data-race-sport="horseracing"] .pressure-container > div { min-height: 260px; }
 </style>
 @endpush
 @push('js')

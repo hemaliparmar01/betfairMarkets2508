@@ -59,4 +59,6 @@
 
     <a href="{{ route('horseracing.home') }}" class="cta-btn cta-btn-horse-racing"><i class="fas fa-horse" aria-hidden="true"></i> Horse Racing <i class="fas fa-arrow-right" aria-hidden="true"></i></a>
 
+    <a href="{{ route('notifications') }}" class="cta-btn cta-btn-telegram"><i class="fab fa-telegram-plane" aria-hidden="true"></i><span>Get Strategy Matches via Telegram</span><i class="fas fa-arrow-right" aria-hidden="true"></i></a>
+
 </div>

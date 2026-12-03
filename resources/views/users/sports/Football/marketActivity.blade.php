@@ -1310,6 +1310,10 @@
                 }
 
                 function applyStartFilter() {
+                    const apply = () => applyVisibleStartFilter();
+                    return globalThis.preserveLiveLayout ? globalThis.preserveLiveLayout(eventsBody, apply) : apply();
+                }
+                function applyVisibleStartFilter() {
                     const now = serverNow();
                     const visibleIds = new Set(events.filter(event => matchesStartWindow(event, now)).map(event => String(event.id)));
                     let countryRow = null;
@@ -1390,6 +1394,10 @@
 
                 let racingFeedMonitor = null;
                 function receiveMarketRows(payload, append = false, flashChanges = false, retainStream = true) {
+                    const apply = () => applyMarketRows(payload, append, flashChanges, retainStream);
+                    return globalThis.preserveLiveLayout ? globalThis.preserveLiveLayout(eventsBody, apply) : apply();
+                }
+                function applyMarketRows(payload, append, flashChanges, retainStream) {
                     racingFeedMonitor?.update(payload.feed);
                     const template = document.createElement('template');
                     template.innerHTML = `<table><tbody>${payload.html}</tbody></table>`;
@@ -1706,6 +1714,10 @@
                     }
                 });
                 function paintMarketQuotes(changed) {
+                    const apply = () => applyMarketQuotes(changed);
+                    return globalThis.preserveLiveLayout ? globalThis.preserveLiveLayout(eventsBody, apply) : apply();
+                }
+                function applyMarketQuotes(changed) {
                     const rows = streamTableRows;
                     const write = (element, value, flash = false) => {
                         if (!element || element.textContent.trim() === String(value)) return;

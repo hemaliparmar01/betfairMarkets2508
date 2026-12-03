@@ -1,3 +1,4 @@
+import { preserveLiveLayout } from '../liveLayout.js';
 import { flashMarketValue } from '../marketValueFlash.js';
 
 export const parseJson = (value, fallback = null) => {
@@ -61,7 +62,11 @@ export const fixtureVersions = (container) => {
     return versions;
 };
 
-export const updateFixtureRows = (container, incoming) => {
+export const updateFixtureRows = (container, incoming, { preserveScroll = true } = {}) => preserveScroll
+    ? preserveLiveLayout(container, () => patchFixtureRows(container, incoming))
+    : patchFixtureRows(container, incoming);
+
+const patchFixtureRows = (container, incoming) => {
     if (!container || !incoming) return false;
     const key = node => node.nodeType === 1 ? node.id || node.getAttribute('data-league-header') || node.getAttribute('data-id') || node.getAttribute('data-match-id') || node.getAttribute('data-group-key') || node.getAttribute('data-alert-key') || node.getAttribute('data-runner-id') || '' : '';
     const patch = (current, next) => {

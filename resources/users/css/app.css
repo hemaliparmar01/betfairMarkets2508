@@ -335,3 +335,11 @@ body.dark-mode {
 @media (prefers-reduced-motion: reduce) {
     .event-row[data-match-url] { transition: none; }
 }
+
+/* Live Market Activity updates keep a stable table footprint. */
+#eventsWrap, #eventsBody, #pinnacleDashboard { overflow-anchor: none; }
+@media (min-width: 769px) {
+    #eventsBody tr[data-id] > td { height: 52px; }
+}
+#eventsBody :is(.odds-cell, .size-cell, .ind) { font-variant-numeric: tabular-nums; white-space: nowrap; }
+#eventsBody .ind { min-height: 22px; }

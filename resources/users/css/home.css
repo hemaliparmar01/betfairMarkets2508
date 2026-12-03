@@ -178,20 +178,35 @@
 }
 .market-edge-landing .cta-btn:hover { opacity: 0.9; }
 
-.market-edge-landing .cta-btn-horse-racing {
+.market-edge-landing .cta-btn-horse-racing,
+.market-edge-landing .cta-btn-telegram {
     display: flex;
     align-items: center;
     justify-content: center;
     gap: 12px;
     margin-top: 16px;
-    background: #047857;
 }
+.market-edge-landing .cta-btn-horse-racing { background: #047857; }
 .market-edge-landing .cta-btn-horse-racing:hover {
     background: #065f46;
     opacity: 1;
 }
 .market-edge-landing .cta-btn-horse-racing:focus-visible {
     outline: 3px solid #10b981;
+    outline-offset: 4px;
+}
+
+
+.market-edge-landing .cta-btn-telegram {
+    max-width: 100%;
+    background: #0088cc;
+    text-align: center;
+}
+.market-edge-landing .cta-btn-telegram > i { flex-shrink: 0; }
+.market-edge-landing .cta-btn-telegram > span { min-width: 0; overflow-wrap: anywhere; }
+.market-edge-landing .cta-btn-telegram:hover { background: #0073ad; opacity: 1; }
+.market-edge-landing .cta-btn-telegram:focus-visible {
+    outline: 3px solid #229ed9;
     outline-offset: 4px;
 }
 

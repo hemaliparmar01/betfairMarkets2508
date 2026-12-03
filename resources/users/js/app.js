@@ -1,3 +1,5 @@
+import { preserveLiveLayout } from './liveLayout.js';
+window.preserveLiveLayout = preserveLiveLayout;
 import { createMarketChartLoader } from './marketCharts.js';
 const marketCharts = createMarketChartLoader();
 window.replaceMatchDetailContent = marketCharts.replaceContent;
