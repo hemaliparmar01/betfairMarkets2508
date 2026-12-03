@@ -57,4 +57,6 @@
     <!-- 4. CTA Button (English) - Updated Link -->
     <a href="{{ route('football.pinnacle-odds') }}" class="cta-btn">View Live Pinnacle Drops <i class="fas fa-arrow-right" style="margin-left: 8px;"></i></a>
 
+    <a href="{{ route('horseracing.home') }}" class="cta-btn cta-btn-horse-racing"><i class="fas fa-horse" aria-hidden="true"></i> Horse Racing <i class="fas fa-arrow-right" aria-hidden="true"></i></a>
+
 </div>

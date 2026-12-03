@@ -57,4 +57,6 @@
     <!-- 4. CTA ღილაკი (ქართული) - განახლებული ლინკით -->
     <a href="{{ route('football.pinnacle-odds') }}" class="cta-btn">ნახე Pinnacle-ის ცოცხალი ვარდნები <i class="fas fa-arrow-right" style="margin-left: 8px;"></i></a>
 
+    <a href="{{ route('horseracing.home') }}" class="cta-btn cta-btn-horse-racing"><i class="fas fa-horse" aria-hidden="true"></i> ცხენების რბოლა <i class="fas fa-arrow-right" aria-hidden="true"></i></a>
+
 </div>
