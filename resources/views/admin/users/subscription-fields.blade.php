@@ -35,7 +35,8 @@
                         <div>
                             <label class="betguru-label">{{ __('Admin Free Days / Lifetime') }}</label>
                             <input type="number" min="-1" max="3650" name="admin_free_days" value="{{ old('admin_free_days', 0) }}" class="betguru-input">
-                            <p class="mt-1 text-xs theme-text-muted">{{ __('-1 = Lifetime Access; 0 = no additional days; positive = free days. Use either free days or extension days.') }}</p>
+                            <p class="mt-1 text-xs theme-text-muted">{{ __('-1 = Lifetime Access; 0 = no additional days; positive = days to add.') }}</p>
+                            <p class="mt-1 text-xs theme-text-muted">{{ __('Days are added to the current expiry, or from now if expired.') }}</p>
                             @error('admin_free_days')<p class="text-sm theme-text-danger">{{ $message }}</p>@enderror
                         </div>
                         <div>
@@ -46,16 +47,6 @@
                             @enderror
                         </div>
 
-                        <div class="md:col-span-2">
-                            <label class="betguru-label">{{ __('Add Active Days (Free)') }}</label>
-                            <input type="number" min="0" name="add_active_days" value="{{ old('add_active_days', 0) }}" class="betguru-input">
-                            <p class="mt-1 text-xs theme-text-muted">
-                                {{ __('Extensions start at the current expiry, or now if expired. When free or extension days are entered, the end date is calculated automatically.') }}
-                            </p>
-                            @error('add_active_days')
-                                <p class="mt-1 text-xs theme-text-danger">{{ $message }}</p>
-                            @enderror
-                        </div>
                     </div>
 
                     <div class="rounded-2xl px-4 py-4 theme-primary-panel">

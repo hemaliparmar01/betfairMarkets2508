@@ -106,7 +106,7 @@ class UserManagementRepository
         $customer = new Customer;
         $customer->forceFill(Arr::only($data, ['name', 'surname', 'username', 'email', 'password', 'mobile', 'mobile_code', 'country', 'country_code']));
         $customer->forceFill(['is_verified' => true, 'verification_via' => 'admin', 'admin_free_days' => 0])->save();
-        if (filled($data['subscription_id'] ?? null) || (int) ($data['admin_free_days'] ?? 0) !== 0 || (int) ($data['add_active_days'] ?? 0) > 0) {
+        if (filled($data['subscription_id'] ?? null) || (int) ($data['admin_free_days'] ?? 0) !== 0 || (int) ($data['add_active_days'] ?? 0) !== 0) {
             $this->updateSubscription($customer, $data + ['subscription_status' => 'active']);
         }
 
@@ -199,10 +199,10 @@ class UserManagementRepository
         $status = (string) ($data['subscription_status'] ?? 'active');
         $freeDays = (int) ($data['admin_free_days'] ?? 0);
         $additionalDays = (int) ($data['add_active_days'] ?? 0);
-        $lifetime = $freeDays === -1;
+        $lifetime = $freeDays === -1 || $additionalDays === -1;
         $grantsAccess = in_array($status, ['active', 'cancelled'], true);
 
-        if (($freeDays !== 0 || $additionalDays > 0) && ! $grantsAccess) {
+        if (($freeDays !== 0 || $additionalDays !== 0) && ! $grantsAccess) {
             throw ValidationException::withMessages(['subscription_status' => 'Free or lifetime access requires an active subscription status.']);
         }
         if ($grantsAccess && $customer->subscriptions()->where('gateway', '!=', 'admin')

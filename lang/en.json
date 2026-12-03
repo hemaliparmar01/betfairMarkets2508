@@ -2453,5 +2453,7 @@
     "LAY TREND": "LAY TREND",
     "NEUTRAL": "NEUTRAL",
     "No price-supported liquidity reductions yet.": "No price-supported liquidity reductions yet.",
-    "Estimated liquidity-based trend, not confirmed matched volume.": "Estimated liquidity-based trend, not confirmed matched volume."
+    "Estimated liquidity-based trend, not confirmed matched volume.": "Estimated liquidity-based trend, not confirmed matched volume.",
+    "-1 = Lifetime Access; 0 = no additional days; positive = days to add.": "-1 = Lifetime Access; 0 = no additional days; positive = days to add.",
+    "Days are added to the current expiry, or from now if expired.": "Days are added to the current expiry, or from now if expired."
 }

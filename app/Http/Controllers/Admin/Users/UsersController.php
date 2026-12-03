@@ -121,8 +121,8 @@ class UsersController extends Controller
             'subscription_status' => [$requirePlan ? 'required' : 'sometimes', 'string', 'in:active,pending,cancelled,expired'],
             'subscription_starts_at' => ['nullable', 'date'],
             'subscription_ends_at' => ['nullable', 'date'],
-            'admin_free_days' => ['nullable', 'integer', 'min:-1', 'max:3650', Rule::prohibitedIf((int) $request->input('add_active_days') > 0 && (int) $request->input('admin_free_days') !== 0)],
-            'add_active_days' => ['nullable', 'integer', 'min:0', 'max:3650'],
+            'admin_free_days' => ['nullable', 'integer', 'min:-1', 'max:3650', Rule::prohibitedIf((int) $request->input('add_active_days') !== 0 && (int) $request->input('admin_free_days') !== 0)],
+            'add_active_days' => ['nullable', 'integer', 'min:-1', 'max:3650'],
         ];
     }
 }

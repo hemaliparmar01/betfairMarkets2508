@@ -56,6 +56,19 @@ class FreeAccessTest extends TestCase
         $this->assertDatabaseCount('customers', 1);
     }
 
+    public function test_admin_create_and_edit_forms_show_only_one_free_access_input(): void
+    {
+        $customer = CustomerFactory::new()->create();
+
+        foreach (['/admin/users/create', '/admin/users/'.$customer->id.'/edit'] as $url) {
+            $response = $this->get($url)->assertOk()
+                ->assertSee('name="admin_free_days"', false)
+                ->assertDontSee('name="add_active_days"', false)
+                ->assertSee('-1 = Lifetime Access; 0 = no additional days; positive = days to add.');
+            $this->assertSame(1, substr_count($response->getContent(), 'name="admin_free_days"'));
+        }
+    }
+
     public function test_customer_can_be_created_with_free_plan_or_lifetime_access(): void
     {
         $plan = SubscriptionsFactory::new()->create();
@@ -241,9 +254,42 @@ class FreeAccessTest extends TestCase
     {
         $customer = CustomerFactory::new()->create();
         $this->grant($customer, ['admin_free_days' => -2])->assertSessionHasErrors('admin_free_days');
+        $this->grant($customer, ['add_active_days' => -2])->assertSessionHasErrors('add_active_days');
+        $this->grant($customer, ['admin_free_days' => 7, 'add_active_days' => -1])->assertSessionHasErrors('admin_free_days');
         $this->grant($customer, ['admin_free_days' => -1, 'add_active_days' => 7])->assertSessionHasErrors('admin_free_days');
         $this->put('/admin/users/'.$customer->id, ['section' => 'subscription', 'subscription_status' => 'pending', 'admin_free_days' => -1])->assertSessionHasErrors('subscription_status');
         $this->assertFalse($customer->fresh()->hasActiveSubscription());
+        Http::assertNothingSent();
+    }
+
+    public function test_minus_one_extension_grants_lifetime_access_to_an_expired_customer(): void
+    {
+        $customer = CustomerFactory::new()->create(['subscription_ends_at' => now()->subDays(20)]);
+
+        $this->grant($customer, ['add_active_days' => -1])->assertSessionHasNoErrors();
+
+        $customer->refresh();
+        $this->assertSame(-1, $customer->admin_free_days);
+        $this->assertNull($customer->subscription_ends_at);
+        $this->assertTrue($customer->hasActiveSubscription());
+        $this->assertFalse($customer->hasExpiredSubscription());
+        $this->put('/admin/users/'.$customer->id, ['section' => 'subscription', 'subscription_status' => 'pending', 'add_active_days' => -1])
+            ->assertSessionHasErrors('subscription_status');
+        $this->travel(10)->years();
+        $this->assertTrue($customer->hasActiveSubscription());
+        Http::assertNothingSent();
+    }
+
+    public function test_admin_can_create_a_lifetime_customer_using_minus_one_extension_days(): void
+    {
+        $this->post('/admin/users', $this->details() + ['add_active_days' => -1])
+            ->assertSessionHasNoErrors()->assertRedirect();
+
+        $customer = Customer::query()->sole();
+        $this->assertSame(-1, $customer->admin_free_days);
+        $this->assertTrue($customer->hasLifetimeAccess());
+        $this->assertTrue($customer->hasActiveSubscription());
+        $this->assertNull($customer->subscription_ends_at);
         Http::assertNothingSent();
     }
 

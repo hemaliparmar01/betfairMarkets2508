@@ -2458,5 +2458,7 @@
     "LAY TREND": "LAY ტენდენცია",
     "NEUTRAL": "ნეიტრალური",
     "No price-supported liquidity reductions yet.": "ლიკვიდობის შემცირება კოეფიციენტის შესაბამისი მოძრაობით ჯერ არ დაფიქსირებულა.",
-    "Estimated liquidity-based trend, not confirmed matched volume.": "ლიკვიდობაზე დაფუძნებული სავარაუდო ტენდენცია და არა დადასტურებული დადებული ფსონების მოცულობა."
+    "Estimated liquidity-based trend, not confirmed matched volume.": "ლიკვიდობაზე დაფუძნებული სავარაუდო ტენდენცია და არა დადასტურებული დადებული ფსონების მოცულობა.",
+    "-1 = Lifetime Access; 0 = no additional days; positive = days to add.": "-1 = უვადო წვდომა; 0 = დამატებითი დღეების გარეშე; დადებითი რიცხვი = დასამატებელი დღეები.",
+    "Days are added to the current expiry, or from now if expired.": "დღეები ემატება მიმდინარე ვადის დასრულების თარიღს, ხოლო თუ ვადა გასულია — მიმდინარე მომენტიდან."
 }
