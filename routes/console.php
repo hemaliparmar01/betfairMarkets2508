@@ -9,8 +9,12 @@ use App\Http\Controllers\Users\Greyhounds\GreyhoundsSyncController;
 use App\Http\Controllers\Users\HorseRacing\HorseRacingSyncController;
 use App\Http\Controllers\Users\IceHockey\IceHockeySyncController;
 use App\Http\Controllers\Users\Tennis\TennisSyncController;
+use App\Jobs\DrainBetfairOdds;
 use App\Jobs\ProcessAlert;
+use App\Services\BetfairOddsInbox;
+use App\Services\BetfairPendingOdds;
 use App\Services\FootballV6Stats;
+use App\Services\MarketActivityStream;
 use Illuminate\Foundation\Inspiring;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
@@ -171,3 +175,11 @@ Schedule::call(function () {
 })->name('horseracing-sports-prematch')->everyFifteenMinutes()->withoutOverlapping(2);
 
 Schedule::command('subscriptions:process')->dailyAt('04:00')->timezone('Asia/Tbilisi')->withoutOverlapping(10);
+
+Schedule::call(static function (): void {
+    foreach (MarketActivityStream::SPORTS as $sport) {
+        if (app(BetfairOddsInbox::class)->hasPending($sport) || app(BetfairPendingOdds::class)->hasLegacy($sport)) {
+            DrainBetfairOdds::dispatch($sport);
+        }
+    }
+})->name('betfair-inbox-recovery')->everyMinute()->withoutOverlapping(2);

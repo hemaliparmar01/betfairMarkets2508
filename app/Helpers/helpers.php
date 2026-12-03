@@ -1552,6 +1552,9 @@ if (! function_exists('withRedisLock')) {
         if ($cacheKey === 'Football:matches' && app(FootballMatchCache::class)->active()) {
             return $callback();
         }
+        if ($cacheKey === 'Basketball:matches' && app(BasketballMatchCache::class)->active()) {
+            return $callback();
+        }
         $lock = Cache::store('redis')->lock("{$cacheKey}:write-lock", 30);
         if ($waitSeconds !== 0 && $pause === null) {
             return $lock->block($waitSeconds, $callback);

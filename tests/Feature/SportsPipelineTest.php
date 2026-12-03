@@ -47,6 +47,7 @@ use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Redis;
@@ -83,6 +84,7 @@ class SportsPipelineTest extends TestCase
         }
         $this->assertStringStartsWith('/private/tmp/bfmarkets-sports-tests-', $socket);
         $this->assertFileExists($socket);
+        config(['services.betfair_inbox_path' => '/private/tmp/bfmarkets-sports-tests-inbox/'.bin2hex(random_bytes(12))]);
         $prefix = 'sports-test-'.bin2hex(random_bytes(8)).':';
         foreach (['default', 'cache'] as $connection) {
             config(['database.redis.'.$connection => ['url' => null, 'host' => $socket, 'port' => 0, 'database' => 0, 'password' => null, 'persistent' => false]]);
@@ -94,6 +96,15 @@ class SportsPipelineTest extends TestCase
         Http::preventStrayRequests();
         Bus::fake();
         Event::fake();
+    }
+
+    protected function tearDown(): void
+    {
+        $path = config('services.betfair_inbox_path');
+        if (is_string($path) && str_starts_with($path, '/private/tmp/bfmarkets-sports-tests-inbox/')) {
+            File::deleteDirectory($path);
+        }
+        parent::tearDown();
     }
 
     /** @return array<string, array{string}> */
@@ -211,6 +222,37 @@ class SportsPipelineTest extends TestCase
         $this->assertStringContainsString('Live Home', json_encode($fixtures));
         $this->assertSame([], $controller->getMarketActivites());
         Http::assertNothingSent();
+    }
+
+    public function test_individual_basketball_writes_bypass_the_global_lock_and_preserve_concurrent_record_changes(): void
+    {
+        config(['services.basketball_match_cache' => true]);
+        Redis::setex('Basketball:matches', 600, json_encode(['known' => [
+            'unique_key' => 'known', 'sportsApiPro_match_id' => '123', 'result_status' => 'Live',
+            'timestamp' => time(), 'home_score' => 1, 'away_score' => 0, 'markets' => [],
+        ]]));
+        $cache = app(BasketballMatchCache::class);
+        $cache->migrate();
+        $before = $cache->read(null, ['known']);
+        $concurrent = $before;
+        $concurrent['known']['home_score'] = 2;
+        $cache->store($concurrent, 30, false, $before);
+        $incoming = $before;
+        $incoming['known']['away_score'] = 1;
+        $lock = Cache::store('redis')->lock('Basketball:matches:write-lock', 30);
+        $this->assertTrue($lock->get());
+        try {
+            $this->assertTrue(withRedisLock('Basketball:matches', function () use ($cache, $incoming, $before): bool {
+                $cache->store($incoming, 30, false, $before);
+
+                return true;
+            }, 0));
+        } finally {
+            $lock->release();
+        }
+        $after = $cache->read(null, ['known'])['known'];
+        $this->assertSame(2, $after['home_score']);
+        $this->assertSame(1, $after['away_score']);
     }
 
     public function test_basketball_migration_command_requires_a_snapshot_and_reports_active_records(): void

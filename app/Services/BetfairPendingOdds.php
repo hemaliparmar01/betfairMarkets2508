@@ -105,15 +105,50 @@ LUA, 4, ...[...$this->keys($sport), $member, $sequence, microtime(true)]);
         $keys = $this->keys($sport);
         $oldest = $redis->zrange($keys[1], 0, 0, true);
 
-        return ['pending_events' => (int) $redis->zcard($keys[1]),
-            'compressed_bytes' => (int) $redis->get($keys[3]),
-            'oldest_ready_at' => $oldest === [] ? null : (float) reset($oldest)];
+        $inbox = app(BetfairOddsInbox::class)->status($sport);
+        $dates = array_filter([$oldest === [] ? null : (float) reset($oldest), $inbox['oldest_ready_at']], static fn ($value): bool => $value !== null);
+
+        return ['pending_events' => (int) $redis->zcard($keys[1]) + $inbox['pending_events'],
+            'compressed_bytes' => (int) $redis->get($keys[3]) + $inbox['compressed_bytes'],
+            'oldest_ready_at' => $dates === [] ? null : min($dates)];
+    }
+
+    /** Move legacy compressed books out of Redis without decoding them in the receiver. */
+    public function handoff(string $sport, BetfairOddsInbox $inbox): bool
+    {
+        $redis = $this->connection();
+        $keys = $this->keys($sport);
+        foreach ($redis->zrange($keys[1], 0, 9, true) as $member => $readyAt) {
+            $payload = $redis->hget($keys[0], $member);
+            $sequence = $redis->hget($keys[2], $member);
+            if (! $payload || $sequence === null || $sequence === false) {
+                throw new RuntimeException('Legacy Betfair book is incomplete; refusing to remove it.');
+            }
+            [$feed, $id] = json_decode($member, true, flags: JSON_THROW_ON_ERROR);
+            $inbox->import($sport, $feed, (string) $id, (int) $sequence, (float) $readyAt, $payload);
+            $redis->eval(<<<'LUA'
+if redis.call('HGET', KEYS[1], ARGV[1]) ~= ARGV[2] or redis.call('HGET', KEYS[3], ARGV[1]) ~= ARGV[3] then return 0 end
+redis.call('HDEL', KEYS[1], ARGV[1])
+redis.call('HDEL', KEYS[3], ARGV[1])
+redis.call('ZREM', KEYS[2], ARGV[1])
+redis.call('DECRBY', KEYS[4], string.len(ARGV[2]))
+return 1
+LUA, 4, ...[...$keys, $member, $payload, (string) $sequence]);
+        }
+
+        return (int) $redis->zcard($keys[1]) === 0;
+    }
+
+    public function hasLegacy(string $sport): bool
+    {
+        return (int) $this->connection()->zcard($this->keys($sport)[1]) > 0;
     }
 
     /** Discard only this sport's unprocessed Betfair buffer during a paused fresh cutover. */
     public function discard(string $sport): void
     {
         $this->connection()->del(...$this->keys($sport));
+        app(BetfairOddsInbox::class)->discard($sport);
     }
 
     /** @return list<string> */

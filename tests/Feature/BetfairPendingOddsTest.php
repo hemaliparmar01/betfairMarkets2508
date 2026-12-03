@@ -6,12 +6,14 @@ use App\Console\Commands\ListenBetfairOdds;
 use App\Jobs\DrainBetfairOdds;
 use App\Jobs\ProcessBetfairOdds;
 use App\Jobs\PublishHorseRacingOdds;
+use App\Services\BetfairOddsInbox;
 use App\Services\BetfairPendingOdds;
 use Illuminate\Bus\UniqueLock;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Redis;
@@ -36,6 +38,7 @@ class BetfairPendingOddsTest extends TestCase
             $this->markTestSkipped('Requires a disposable Redis Unix socket.');
         }
         $this->assertStringStartsWith('/private/tmp/bfmarkets-sports-tests-', $socket);
+        config(['services.betfair_inbox_path' => '/private/tmp/bfmarkets-sports-tests-inbox/'.bin2hex(random_bytes(12))]);
         $prefix = 'pending-'.bin2hex(random_bytes(8)).':';
         foreach (['default', 'cache'] as $connection) {
             config(['database.redis.'.$connection => ['url' => null, 'host' => $socket, 'port' => 0, 'database' => 0, 'password' => null, 'persistent' => false]]);
@@ -49,6 +52,15 @@ class BetfairPendingOddsTest extends TestCase
         Http::preventStrayRequests();
         Event::fake();
         Bus::fake();
+    }
+
+    protected function tearDown(): void
+    {
+        $path = config('services.betfair_inbox_path');
+        if (is_string($path) && str_starts_with($path, '/private/tmp/bfmarkets-sports-tests-inbox/')) {
+            File::deleteDirectory($path);
+        }
+        parent::tearDown();
     }
 
     private function event(float $odds = 2.4): array
@@ -101,7 +113,7 @@ class BetfairPendingOddsTest extends TestCase
         $record = array_values($pending->batch('horseracing'))[0];
         $this->assertSame(2, $record['sequence']);
         $this->assertSame(2.34, $record['event']['markets'][0]['backOdds']);
-        Bus::assertDispatched(DrainBetfairOdds::class);
+        $this->assertSame(1001.0, $pending->status('horseracing')['oldest_ready_at']);
     }
 
     public function test_busy_cache_keeps_event_and_does_not_advance_processed_cursor(): void
@@ -121,13 +133,68 @@ class BetfairPendingOddsTest extends TestCase
         $this->assertSame(0, $pending->status('horseracing')['pending_events']);
     }
 
+    public function test_partial_inbox_batches_keep_the_cursor_open_until_every_observation_is_processed(): void
+    {
+        config(['services.betfair_inbox_batch_observations' => 2]);
+        $event = $this->event();
+        $points = [];
+        for ($index = 0; $index < 5; $index++) {
+            $points[] = ['backOdds' => 3 - $index / 10, 'layOdds' => 3.5, 'backSize' => 100, 'laySize' => 200, 'observed_at' => microtime(true) - 10 + $index];
+        }
+        $event['_odds_updates'] = ['456 11 0' => $points];
+        app(BetfairOddsInbox::class)->append('horseracing', 'horse_prematch', '456', $event, 9, microtime(true) - 10);
+        $pending = app(BetfairPendingOdds::class);
+        for ($index = 0; $index < 3; $index++) {
+            (new DrainBetfairOdds('horseracing'))->handle($pending, app(ListenBetfairOdds::class));
+            $cursor = Cache::store('redis')->get('Betfair:processed:horseracing:horse_prematch:456');
+            if ($index < 2) {
+                $this->assertNull($cursor);
+            } else {
+                $this->assertSame(9, (int) $cursor);
+            }
+        }
+        $race = getInRedis('HorseRacing:matches', readOnly: true)['horseracing|456'];
+        $runner = array_values($race['markets']['456_WIN'])[0];
+        $this->assertEquals(2.6, $runner['currentBackOdds']);
+        $this->assertCount(5, $runner['backOddsHistory']);
+        $this->assertSame(0, $pending->status('horseracing')['pending_events']);
+    }
+
+    public function test_a_busy_basketball_writer_does_not_stop_horse_processing_or_receiver_heartbeat(): void
+    {
+        config(['services.basketball_match_cache' => false]);
+        $pending = app(BetfairPendingOdds::class);
+        $basketball = $this->event();
+        $basketball['sport'] = 'basketball';
+        $pending->put('basketball', 'prematch', '456', $basketball, 1, microtime(true));
+        $lock = Cache::store('redis')->lock('Basketball:matches:write-lock', 30);
+        $this->assertTrue($lock->get());
+        try {
+            (new DrainBetfairOdds('basketball'))->handle($pending, app(ListenBetfairOdds::class));
+            $this->assertSame(1, $pending->status('basketball')['pending_events']);
+            app(BetfairOddsInbox::class)->append('horseracing', 'horse_prematch', '456', $this->event(2.2), 2, microtime(true));
+            (new DrainBetfairOdds('horseracing'))->handle($pending, app(ListenBetfairOdds::class));
+            $this->assertSame(0, $pending->status('horseracing')['pending_events']);
+            $this->assertSame(1, $pending->status('basketball')['pending_events']);
+            $race = getInRedis('HorseRacing:matches', readOnly: true)['horseracing|456'];
+            $this->assertSame(2.2, array_values($race['markets']['456_WIN'])[0]['currentBackOdds']);
+            $listener = app(ListenBetfairOdds::class);
+            (new \ReflectionMethod($listener, 'recordConnectionHeartbeat'))->invoke($listener, (float) time());
+            $this->assertSame('connected', Cache::store('redis')->get('Betfair:racing:connection')['state']);
+        } finally {
+            $lock->release();
+        }
+    }
+
     public function test_suspension_reopening_and_closure_survive_coalescing(): void
     {
         $pending = app(BetfairPendingOdds::class);
         foreach ([$this->event(), ['win_market_status' => 'SUSPENDED'], $this->event(2.34), ['removed' => true]] as $index => $event) {
             $pending->put('horseracing', 'horse_prematch', '456', $event, $index + 1, microtime(true) + $index);
         }
-        (new DrainBetfairOdds('horseracing'))->handle($pending, app(ListenBetfairOdds::class));
+        while ($pending->status('horseracing')['pending_events'] > 0) {
+            (new DrainBetfairOdds('horseracing'))->handle($pending, app(ListenBetfairOdds::class));
+        }
         $race = getInRedis('HorseRacing:matches', readOnly: true)['horseracing|456'];
         $this->assertSame('Finished', $race['result_status']);
         $this->assertSame(2.34, array_values($race['markets']['456_WIN'])[0]['currentBackOdds']);

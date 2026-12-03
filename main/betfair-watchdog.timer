@@ -1,0 +1,11 @@
+[Unit]
+Description=Check BF Markets Betfair transport heartbeat every minute
+
+[Timer]
+OnBootSec=120
+OnUnitActiveSec=60
+RandomizedDelaySec=5
+Unit=bfmarkets-betfair-watchdog.service
+
+[Install]
+WantedBy=timers.target

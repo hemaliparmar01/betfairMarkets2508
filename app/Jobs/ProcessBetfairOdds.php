@@ -16,13 +16,16 @@ class ProcessBetfairOdds implements ShouldQueue
 
     public bool $completed = false;
 
+    public bool $advanceCursor = true;
+
     public int $tries = 60;
 
     public int $timeout = 60;
 
     /** @param array<string|int, array<string, mixed>> $events */
-    public function __construct(public string $sport, public string $feed, public array $events, public int $sequence, public float $receivedAt)
+    public function __construct(public string $sport, public string $feed, public array $events, public int $sequence, public float $receivedAt, bool $advanceCursor = true)
     {
+        $this->advanceCursor = $advanceCursor;
         $queue = $sport === 'horseracing' ? config('services.horseracing_ingestion_queue', 'realtime-horseracing') : 'realtime-'.$sport;
         $this->onConnection('sports-realtime')->onQueue($queue);
     }
@@ -51,8 +54,10 @@ class ProcessBetfairOdds implements ShouldQueue
                 }
             }
             $remaining = $listener->processQueuedChanges($this->feed, $events);
-            foreach (array_diff_key($events, $remaining) as $id => $event) {
-                $store->put($this->cursor((string) $id), max($this->sequence, (int) $store->get($this->cursor((string) $id), 0)), 86400);
+            if ($this->advanceCursor) {
+                foreach (array_diff_key($events, $remaining) as $id => $event) {
+                    $store->put($this->cursor((string) $id), max($this->sequence, (int) $store->get($this->cursor((string) $id), 0)), 86400);
+                }
             }
             if ($remaining !== []) {
                 throw new BetfairCacheBusy('Betfair cache write is busy; pending updates will be retried.');

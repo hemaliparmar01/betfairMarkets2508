@@ -1,0 +1,10 @@
+[Unit]
+Description=BF Markets Betfair transport heartbeat watchdog
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=/www/wwwroot/bfmarketsanalytics.com
+ExecStart=/usr/bin/python3 /www/wwwroot/bfmarketsanalytics.com/main/betfair-watchdog.py --apply
+TimeoutStartSec=150

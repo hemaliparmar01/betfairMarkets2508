@@ -29,8 +29,8 @@ use App\Http\Controllers\Users\Tennis\TennisSyncController;
 use App\Jobs\DrainBetfairOdds;
 use App\Models\FootballMarket;
 use App\Models\FootballMatch;
+use App\Services\BetfairOddsInbox;
 use App\Services\BetfairOrderBook;
-use App\Services\BetfairPendingOdds;
 use App\Services\MarketActivityStream;
 use App\Services\SportsMatchCache;
 use Illuminate\Console\Command;
@@ -39,7 +39,6 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Redis;
-use OverflowException;
 use Revolt\EventLoop;
 use Throwable;
 
@@ -54,8 +53,6 @@ class ListenBetfairOdds extends Command
     protected $aliases = ['football:odds-listen'];
 
     protected $description = 'Listen to Betfair odds updates for all supported sports';
-
-    private bool $ingestionBackpressured = false;
 
     private float $lastHealthHeartbeat = 0;
 
@@ -182,13 +179,6 @@ class ListenBetfairOdds extends Command
                 $this->info('Connected to Betfair Odds WebSocket; authenticating.');
 
                 foreach ($socket as $message) {
-                    while ($this->ingestionBackpressured) {
-                        try {
-                            $this->dispatchPendingChanges($pendingChanges);
-                        } catch (OverflowException) {
-                            delay(0.05);
-                        }
-                    }
                     unset($frame, $changedEvents, $event, $eventDelta, $rows, $row, $race);
                     $frame = json_decode($message->buffer(), true);
 
@@ -493,7 +483,7 @@ class ListenBetfairOdds extends Command
 
     private function recordConnectionHeartbeat(float $receivedAt): void
     {
-        if ($this->ingestionBackpressured || $receivedAt - $this->lastHealthHeartbeat < 5) {
+        if ($receivedAt - $this->lastHealthHeartbeat < 5) {
             return;
         }
         Cache::store('redis')->put('Betfair:racing:connection', ['state' => 'connected', 'at' => (int) $receivedAt, 'session' => $this->connectionStartedAt], 86400);
@@ -602,26 +592,25 @@ class ListenBetfairOdds extends Command
             }
             foreach ($groups as $sport => $entries) {
                 try {
-                    $pending = app(BetfairPendingOdds::class);
+                    $inbox = app(BetfairOddsInbox::class);
                     $sequence = (int) Redis::incr('Betfair:processing:sequence');
+                    $written = 0;
                     foreach ($entries as $id => $event) {
-                        $pending->put($sport, $feed, (string) $id, $event, $sequence, (float) ($event['_received_at'] ?? microtime(true)));
-                    }
-                    DrainBetfairOdds::dispatch($sport);
-                    foreach ($entries as $id => $event) {
+                        $inbox->append($sport, $feed, (string) $id, $event, $sequence, (float) ($event['_received_at'] ?? microtime(true)));
                         unset($pendingChanges[$feed][$id]);
+                        if (++$written % 25 === 0) {
+                            delay(0.001);
+                        }
                     }
-                } catch (OverflowException $error) {
-                    $this->ingestionBackpressured = true;
                     DrainBetfairOdds::dispatch($sport);
-                    if (Cache::store('redis')->add('Betfair:capacity-warning:'.$sport, true, 30)) {
-                        Log::warning($error->getMessage(), ['sport' => $sport, 'buffer' => $pending->status($sport)]);
+                } catch (Throwable $error) {
+                    if (Cache::store('redis')->add('Betfair:inbox-warning:'.$sport, true, 30)) {
+                        Log::error('Betfair delivery journal failed; unpersisted updates retained.', ['sport' => $sport, 'exception' => $error::class]);
                     }
                     throw $error;
                 }
             }
         }
-        $this->ingestionBackpressured = false;
     }
 
     /**

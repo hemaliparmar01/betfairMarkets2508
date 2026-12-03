@@ -4,7 +4,9 @@ namespace App\Jobs;
 
 use App\Console\Commands\ListenBetfairOdds;
 use App\Exceptions\BetfairCacheBusy;
+use App\Services\BetfairOddsInbox;
 use App\Services\BetfairPendingOdds;
+use DateTimeInterface;
 use Illuminate\Contracts\Cache\Repository;
 use Illuminate\Contracts\Queue\ShouldBeUniqueUntilProcessing;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -40,28 +42,52 @@ class DrainBetfairOdds implements ShouldBeUniqueUntilProcessing, ShouldQueue
 
     public function handle(BetfairPendingOdds $pending, ListenBetfairOdds $listener): void
     {
-        foreach ($pending->batch($this->sport, 1) as $member => $record) {
-            $processor = new ProcessBetfairOdds($this->sport, $record['feed'], [$record['id'] => $record['event']], $record['sequence'], $record['latest_received_at']);
+        $lock = Cache::store('redis')->lock('Betfair:drain:'.$this->sport, 75);
+        if (! $lock->get()) {
+            $this->release(2);
+
+            return;
+        }
+        try {
+            $inbox = app(BetfairOddsInbox::class);
+            if (! $pending->handoff($this->sport, $inbox)) {
+                $this->release(1);
+
+                return;
+            }
+            $record = $inbox->next($this->sport);
+            if ($record === null) {
+                return;
+            }
+            $processor = new ProcessBetfairOdds($this->sport, $record['feed'], [$record['id'] => $record['event']],
+                $record['sequence'], $record['latest_received_at'], $record['advance_cursor']);
             try {
                 $processor->handle($listener);
             } catch (BetfairCacheBusy) {
                 if (Cache::store('redis')->add('Betfair:busy-warning:'.$this->sport, true, 30)) {
                     Log::warning('Betfair cache writer is busy; latest odds remain pending.', ['sport' => $this->sport]);
                 }
-                $this->release(1);
+                $this->release(2);
 
                 return;
             }
             if (! $processor->completed) {
-                $this->release(1);
+                $this->release(2);
 
                 return;
             }
-            $pending->acknowledge($this->sport, $member, $record['sequence']);
+            $inbox->acknowledge($this->sport, $record['receipt']);
+            if ($pending->status($this->sport)['pending_events'] > 0) {
+                $this->release(0);
+            }
+        } finally {
+            $lock->release();
         }
-        if ($pending->status($this->sport)['pending_events'] > 0) {
-            self::dispatch($this->sport);
-        }
+    }
+
+    public function retryUntil(): DateTimeInterface
+    {
+        return now()->addDay();
     }
 
     public function backoff(): array
