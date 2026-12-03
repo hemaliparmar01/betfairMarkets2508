@@ -19,9 +19,11 @@ window.updateFixtureRows = updateFixtureRows;
 import { watchRacingFeed } from './racingFeed.js';
 import Echo from 'laravel-echo';
 import Pusher from 'pusher-js';
+import { createBroadcastAuthBatch } from './broadcastAuthBatch.js';
 
 window.Pusher = Pusher;
 window.watchRacingFeed = watchRacingFeed;
+const batchAuthEndpoint = document.querySelector('meta[name="broadcast-auth-batch-url"]')?.content;
 
 window.Echo = new Echo({
     broadcaster: 'reverb',
@@ -31,6 +33,10 @@ window.Echo = new Echo({
     wssPort: import.meta.env.VITE_REVERB_PORT ?? 443,
     forceTLS: (import.meta.env.VITE_REVERB_SCHEME ?? 'https') === 'https',
     enabledTransports: ['ws', 'wss'],
+    ...(batchAuthEndpoint ? { channelAuthorization: { customHandler: createBroadcastAuthBatch({
+        endpoint: batchAuthEndpoint,
+        csrfToken: () => document.querySelector('meta[name="csrf-token"]')?.content ?? '',
+    }) } } : {}),
 });
 
 const realtimeClient = window.Echo.connector.pusher;

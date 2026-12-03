@@ -452,13 +452,21 @@ class AlertService
         }
         $hasLeague = preg_match('/(?:League|Competition|Tournament)\s*:\s*([^\n|]+)/iu', $context, $league);
         $teamPairs = [];
+        $wrappedTeams = null;
         if (! $hasTeams) {
             $cardText = preg_replace('/^(\h*[\p{L}][^\n]*?)\n\h*(\((?:Women|W|Men|M)\))(?=\h|\n|$)/imu', '$1 $2', $text);
             $cardText = preg_replace('/^(\h*[\p{L}][\p{L} .\x{2019}-]+)\n\h*(United|City|Town|Athletic|Hotspur)\h+(?=\d{1,2}\h*[:–-]\h*\d{1,2})/imu', '$1 $2 ', $cardText);
-            $hasTeams = preg_match('/^\h*([\p{L}][^\n:]+?)\h+\d{1,2}\h*[:–-]\h*\d{1,2}\h+[\p{P}\p{S}\h]*([\p{L}][^\n:]+?)(?:\n([\p{L}][\p{L} .-]+)(?=\n\h*\d))?\h*$/mu', $cardText, $teams);
-            if ($hasTeams && isset($teams[3])) {
-                $teamPairs[] = [trim($teams[1].' '.$teams[3]), trim($teams[2])];
-                $teams[2] .= ' '.$teams[3];
+            $wrappedTeams = $this->wrappedSourceTeams($cardText);
+            if ($wrappedTeams !== null) {
+                $hasTeams = true;
+                $teams = [null, $wrappedTeams['home'], $wrappedTeams['away']];
+                $teamPairs[] = [$wrappedTeams['home_prefix'], $wrappedTeams['away_prefix']];
+            } else {
+                $hasTeams = preg_match('/^\h*([\p{L}][^\n:]+?)\h+\d{1,2}\h*[:–-]\h*\d{1,2}\h+[\p{P}\p{S}\h]*([\p{L}][^\n:]+?)(?:\n([\p{L}][\p{L} .-]+)(?=\n\h*\d))?\h*$/mu', $cardText, $teams);
+                if ($hasTeams && isset($teams[3])) {
+                    $teamPairs[] = [trim($teams[1].' '.$teams[3]), trim($teams[2])];
+                    $teams[2] .= ' '.$teams[3];
+                }
             }
         }
         if (! $hasLeague) {
@@ -577,12 +585,13 @@ class AlertService
                 'home' => $record->team1, 'away' => $record->team2, 'competition' => $record->tournament]);
         }
         $oddsRecord = $candidates->first(static fn (FootballMatch $match): bool => filled($match->betfair_match_id));
-        $match = array_replace($record->payload, ['team1' => $record->team1, 'team2' => $record->team2,
+        $match = array_replace($record->payload, ['team1' => $this->sourceTeamDisplayName($record->team1, $wrappedTeams, 'home'),
+            'team2' => $this->sourceTeamDisplayName($record->team2, $wrappedTeams, 'away'),
             'tournament' => $record->tournament, 'timestamp' => (int) $record->start_timestamp, 'result_status' => $record->result_status]);
         $matchId = filled($record->sports_api_pro_match_id) ? $record->sports_api_pro_match_id : ($oddsRecord === null ? null : 'betfair:'.$oddsRecord->betfair_match_id);
         unset($match['internal_backup']);
         if ($matchId === null) {
-            return $fallback($record->team1, $record->team2, $record->tournament);
+            return $fallback($match['team1'], $match['team2'], $record->tournament);
         }
         if (! $goal && MatchBackup::isHidden($match, 'football')) {
             return null;
@@ -657,6 +666,41 @@ class AlertService
         Log::info('Telegram source LTD processed.', ['message_id' => $message['message_id'], 'alert_id' => $id, 'signal' => $signal['label']]);
 
         return $id;
+    }
+
+    /** @return array{home: string, away: string, home_prefix: string, away_prefix: string, home_suffix: string, away_suffix: string}|null */
+    private function wrappedSourceTeams(string $text): ?array
+    {
+        $name = '[\p{L}][\p{L}\p{M}\p{N} .\x{0027}\x{2019}-]*?';
+        $pattern = '~^\h*(?<home_prefix>'.$name.')\h+\((?<logo>[^()\r\n]{1,20})\)\h*'
+            .'(?:(?:[\p{P}\p{S}]|\p{L}{1,2}\.)\h*){0,4}(?<away_prefix>'.$name.')\h*\R(?:\h*\R)*'
+            .'\h*(?<home_suffix>'.$name.')(?:\h+[\(\[\{][^\r\n:]*?)?\h+\d{1,2}\h*[:–-]\h*\d{1,2}\h+[\p{P}\p{S}\h]*'
+            .'(?<away_suffix>'.$name.')\h*$~mu';
+        if (! preg_match($pattern, $text, $names)
+            || preg_match('/^(?:Women|Men|W|M|U[0-9]{2}|II|III|B)$/i', trim($names['logo']))) {
+            return null;
+        }
+        $result = [];
+        foreach (['home', 'away'] as $side) {
+            $prefix = trim($names[$side.'_prefix']);
+            $suffix = trim($names[$side.'_suffix']);
+            $result[$side.'_prefix'] = $prefix;
+            $result[$side.'_suffix'] = $suffix;
+            $result[$side] = FootballFixtureNames::mentionScore($prefix, $suffix) === 100 ? $prefix : $prefix.' '.$suffix;
+        }
+
+        return $result;
+    }
+
+    /** @param array<string, string>|null $wrapped */
+    private function sourceTeamDisplayName(string $canonical, ?array $wrapped, string $side): string
+    {
+        if ($wrapped !== null && FootballFixtureNames::mentionScore($canonical, $wrapped[$side.'_suffix']) !== 100
+            && FootballFixtureNames::similarity($canonical, $wrapped[$side.'_prefix']) >= 80) {
+            return $canonical.' '.$wrapped[$side.'_suffix'];
+        }
+
+        return $canonical;
     }
 
     /** @param array<string, mixed> $message @param array<string, mixed>|null $signal @param array<string, mixed> $details */

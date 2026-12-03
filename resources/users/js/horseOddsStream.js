@@ -43,6 +43,12 @@ export function mergeHorseRunners(previous, incoming, sentAt) {
     });
 }
 
+export function horseOddsSubscriptionAllowed(race, now = Date.now()) {
+    if (race?.locked || race?.status === 'Finished' || race?.market_status === 'CLOSED') return false;
+    const start = Number(race?.timestamp) > 0 ? Number(race.timestamp) * 1000 : Date.parse(race?.start_time);
+    return Number.isFinite(start) && start > now;
+}
+
 export function watchHorseOdds(book, raceIds) {
     const channels = new Map();
     function sync() {

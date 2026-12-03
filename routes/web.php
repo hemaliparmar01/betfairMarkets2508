@@ -5,6 +5,7 @@ use App\Http\Controllers\Users\AuthController;
 use App\Http\Controllers\Users\Baseball\BaseballController;
 use App\Http\Controllers\Users\Basketball\BasketballController;
 use App\Http\Controllers\Users\BetfairChartController;
+use App\Http\Controllers\Users\BroadcastAuthBatchController;
 use App\Http\Controllers\Users\ContactController;
 use App\Http\Controllers\Users\Cricket\CricketController;
 use App\Http\Controllers\Users\FavoriteController;
@@ -73,6 +74,8 @@ Route::middleware('guest:customers')->group(function () {
     Route::post('login/cancel', [AuthController::class, 'cancelLogin'])->name('login.sessions.cancel');
 });
 Route::post('logout', [AuthController::class, 'logout'])->middleware('auth:customers')->name('logout');
+Route::post('broadcasting/auth/batch', BroadcastAuthBatchController::class)
+    ->middleware(['auth:customers', 'throttle:120,1'])->name('broadcasting.auth.batch');
 Route::get('my-profile', [AuthController::class, 'profile'])->middleware('auth:customers')->name('customers.profile');
 Route::put('my-profile', [AuthController::class, 'updateProfile'])->middleware('auth:customers')->name('customers.profile.update');
 Route::get('my-profile/avatar', [AuthController::class, 'avatar'])->middleware('auth:customers')->name('customers.avatar');

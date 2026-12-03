@@ -1,6 +1,6 @@
 import { horsePressureStatus, renderHorseMarketPressure } from '../horseMarketPressure.js';
 import { analyzeHorseChange, horseOddsMovement } from '../horseOddsMovement.js';
-import { createHorseOddsBook, mergeHorseRunners, watchHorseOdds } from '../horseOddsStream.js';
+import { createHorseOddsBook, mergeHorseRunners, watchHorseOdds, horseOddsSubscriptionAllowed } from '../horseOddsStream.js';
 import { fixtureVersions, updateFixtureRows } from '../auth/dom.js';
 import { renderOddsHistory, captureOddsHistoryScroll, restoreOddsHistoryScroll } from '../oddsHistory';
 import { horseFavouriteRanks, orderHorseFavourites } from '../horseFavouriteOrder.js';
@@ -100,7 +100,9 @@ if (dashboard) {
         dashboard.dataset.lastOddsAppliedAt = String(Date.now());
         dashboard.dataset.lastOddsSentAt = String(race.sent_at);
     });
-    const syncLiveRaces = watchHorseOdds(liveBook, () => markets ? [] : [...dashboard.querySelectorAll('[data-match-id]')].map(row => row.dataset.matchId));
+    const syncLiveRaces = watchHorseOdds(liveBook, () => markets ? [] : [...dashboard.querySelectorAll('[data-match-id]')]
+        .filter(row => horseOddsSubscriptionAllowed(parse(row.dataset.horseracingMarket)))
+        .map(row => row.dataset.matchId));
     let refreshInterval = 100;
     document.querySelector("[data-horseracing-speeds]")?.addEventListener("click", (event) => {
         const button = event.target.closest("[data-speed]"); if (!button) return;
@@ -396,9 +398,10 @@ if (horseDetail) {
         horseDetail.dataset.lastOddsAppliedAt = String(Date.now());
         horseDetail.dataset.lastOddsSentAt = String(race.sent_at);
     });
-    watchHorseOdds(liveBook, () => [detail.race.id]);
+    const syncDetailOdds = watchHorseOdds(liveBook, () => horseOddsSubscriptionAllowed({ ...detail.race, locked: detail.market.locked }) ? [detail.race.id] : []);
 
     function countdown() {
+        syncDetailOdds();
         const el = horseDetail.querySelector('#countdown-timer');
         const seconds = Math.max(0, Math.floor((Date.parse(detail.race.start_time)-Date.now())/1000));
         let text; let color = 'text-[rgb(var(--text-muted))]';

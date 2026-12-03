@@ -41,3 +41,22 @@ test('only visible races subscribe, and pagination leaves channels that are no l
     assert.deepEqual(left, ['sports.horseracing.odds.1_456']); assert.equal(subscribed.length, 3);
     delete globalThis.window;
 });
+
+test('finished, locked, unknown, and already-started races need no odds authorization; future races still qualify', async () => {
+    const { horseOddsSubscriptionAllowed } = await import('../../resources/users/js/horseOddsStream.js');
+    const now = 1800000000000;
+    for (const race of [{ status: 'Finished', timestamp: now / 1000 + 100 }, { locked: true, timestamp: now / 1000 + 100 }, { market_status: 'CLOSED', timestamp: now / 1000 + 100 }, { timestamp: now / 1000 }, {}]) assert.equal(horseOddsSubscriptionAllowed(race, now), false);
+    assert.equal(horseOddsSubscriptionAllowed({ timestamp: now / 1000 + 7200 }, now), true);
+    assert.equal(horseOddsSubscriptionAllowed({ market_status: 'SUSPENDED', start_time: new Date(now + 60000).toISOString() }, now), true);
+});
+
+test('rerendering the same race list does not resubscribe or reauthorize existing channels', async () => {
+    const { watchHorseOdds } = await import('../../resources/users/js/horseOddsStream.js');
+    const subscribed = [];
+    globalThis.window = { Echo: { private(name) { subscribed.push(name); return { listen() {} }; }, leave() {} } };
+    try {
+        const sync = watchHorseOdds({}, () => ['1.456', '457']);
+        for (let index = 0; index < 20; index++) sync();
+        assert.equal(subscribed.length, 2);
+    } finally { delete globalThis.window; }
+});

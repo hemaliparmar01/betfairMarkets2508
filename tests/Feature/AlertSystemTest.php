@@ -459,6 +459,63 @@ class AlertSystemTest extends TestCase
         Http::assertSentCount(1);
     }
 
+    #[TestWith(['full'])]
+    #[TestWith(['short'])]
+    #[TestWith(['missing'])]
+    public function test_source_preserves_both_wrapped_saudi_team_names_and_removes_logo_noise(string $fixtureType): void
+    {
+        config(['services.telegram.allow_unresolved_source' => true]);
+        if ($fixtureType !== 'missing') {
+            $this->fixture(['team1' => $fixtureType === 'full' ? 'Al Shabab Riyadh' : 'Al Shabab',
+                'team2' => $fixtureType === 'full' ? 'Al Ettifaq Dammam' : 'Al Ettifaq', 'tournament' => 'Saudi Professional League']);
+        }
+        $customer = $this->customer(['popup_enabled' => false]);
+        Http::fake(['api.telegram.org/*' => Http::response(['ok' => true, 'result' => ['message_id' => 87]])]);
+        $text = <<<'OCR'
+Status: Accepted
+
+oe Football. Saudi Arabia. Saudi Professional League
+
+@e 03 Dec 2026 (16:30)
+
+Al Shabab (78) a. Al Ettifagq
+
+Riyadh (@y 0:0 Dammam
+
+0:0
+
+Total. Over (0.5). 1st half 1.735
+
+LIVE time elapsed: 24:13
+
+Status: Accepted
+Status: Accepted
++ Live
+ry Football. Saudi Arabia. Saudi Professional League exe
+ee 03 Dec 2026 (16:30)
+0:0
+Total. Over (0.5). 1st half 1.735
+LIVE time elapsed: 24:13
+Status:
+Accepted
+Goal in the first half
+OCR;
+        $message = [...$this->source($text), 'message_id' => 4987];
+        $id = app(AlertService::class)->source($message);
+        $this->assertNotNull($id);
+        $payload = json_decode(DB::table('alerts')->find($id)->payload, true);
+        $expected = $fixtureType === 'missing' ? 'Al Shabab Riyadh vs Al Ettifagq Dammam' : 'Al Shabab Riyadh vs Al Ettifaq Dammam';
+        $this->assertSame($expected, $payload['match']);
+        $this->assertSame('Saudi Professional League', $payload['league']);
+        $this->assertSame('0 - 0', $payload['score']);
+        $this->assertSame(24, (int) $payload['minute']);
+        app(AlertService::class)->deliver($this->delivery($id, $customer));
+        Http::assertSent(fn ($request): bool => str_contains($request['text'], 'Match: '.$expected)
+            && ! str_contains($request['text'], '(@y') && ! str_contains($request['text'], '(78)'));
+        $this->assertSame($id, app(AlertService::class)->source($message));
+        Http::assertSentCount(1);
+    }
+
     #[TestWith([false])]
     #[TestWith([true])]
     public function test_como_cremonese_source_ocr_keeps_names_and_cup_without_requiring_a_cached_fixture(bool $hasFixture): void
