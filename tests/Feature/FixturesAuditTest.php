@@ -505,6 +505,22 @@ class FixturesAuditTest extends TestCase
         }
     }
 
+    public function test_coppa_italia_is_allowed_for_italy_without_admitting_other_countries_or_youth_leagues(): void
+    {
+        foreach (['Italy', 'ITA', 'Italia'] as $country) {
+            $this->assertTrue(FootballSyncController::allowsFootballCompetition([
+                'tournament' => 'Coppa Italia', 'tournament_country' => $country,
+            ]));
+        }
+        $this->assertFalse(FootballSyncController::allowsFootballCompetition([
+            'tournament' => 'Coppa Italia', 'tournament_country' => 'England',
+        ]));
+        $this->assertFalse(FootballSyncController::allowsFootballCompetition([
+            'tournament' => 'Coppa Italia U19', 'tournament_country' => 'Italy',
+        ]));
+        $this->assertSame(['Italy', 'Coppa Italia'], FootballSyncController::pinnacleCompetition('Italy', 'Coppa Italia'));
+    }
+
     public function test_football_priority_normalizes_known_country_and_league_aliases_without_level_collisions(): void
     {
         $football = $this->football();

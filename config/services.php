@@ -160,6 +160,7 @@ return [
             ['Chile', 'Chilean Primera División', ['Chile - Primera Division']],
             // ['Paraguay', 'Paraguayan Primera División', ['Paraguay - Division Profesional', 'Paraguay - Primera Division', 'Paraguay - Primera División']],
             ['Uruguay', 'Uruguayan Primera División', ['Uruguay - Primera Division']],
+            ['Italy', 'Coppa Italia', []],
         ],
         'tennis_priority' => [
             'Grand Slam' => [
