@@ -340,6 +340,131 @@ class HorseRacingRealtimeTest extends TestCase
         $this->assertArrayHasKey('horseracing|457', getInRedis('HorseRacing:matches', readOnly: true));
     }
 
+    public function test_absence_from_recovery_snapshot_does_not_finish_an_upcoming_race(): void
+    {
+        foreach ([false, true] as $individual) {
+            config(['services.horseracing_match_cache' => $individual]);
+            if ($individual) {
+                sportsMatchRecordCache('HorseRacing:matches', activeOnly: false)->migrate();
+            }
+            $sync = app(HorseRacingSyncController::class);
+            $sync->mergeBetfairWebSocketData(['456' => $this->event()]);
+            $sync->mergeFreshSnapshot(['liveMap' => [], 'meta' => ['stale' => false]]);
+            $this->assertSame('Prematch', $this->race()['result_status']);
+            $this->assertFalse($this->race()['feed_available']);
+            $sync->mergeBetfairWebSocketData(['456' => $this->event(2.3)]);
+            $this->assertSame('Prematch', $this->race()['result_status']);
+            $this->assertTrue($this->race()['feed_available']);
+        }
+    }
+
+    public function test_only_a_fresh_explicit_open_future_snapshot_can_recover_a_finished_race(): void
+    {
+        foreach ([false, true] as $individual) {
+            config(['services.horseracing_match_cache' => $individual]);
+            if ($individual) {
+                sportsMatchRecordCache('HorseRacing:matches', activeOnly: false)->migrate();
+            }
+            $sync = app(HorseRacingSyncController::class);
+            $sync->mergeBetfairWebSocketData(['456' => $this->event()]);
+            $sync->mergeBetfairWebSocketData(['456' => ['removed' => true]]);
+            $this->assertSame('Finished', $this->race()['result_status']);
+            $open = $this->event(2.3) + ['win_market_status' => 'OPEN'];
+            $sync->mergeFreshSnapshot(['liveMap' => ['456' => $open], 'meta' => ['stale' => true]]);
+            $this->assertSame('Finished', $this->race()['result_status']);
+            $sync->mergeBetfairWebSocketData(['456' => $open]);
+            $this->assertSame('Finished', $this->race()['result_status']);
+            $past = array_replace($open, ['openTimestamp' => gmdate('c', time() - 300)]);
+            $sync->mergeFreshSnapshot(['liveMap' => ['456' => $past], 'meta' => ['stale' => false]]);
+            $this->assertSame('Finished', $this->race()['result_status']);
+            $closed = array_replace($open, ['win_market_status' => 'CLOSED']);
+            $sync->mergeFreshSnapshot(['liveMap' => ['456' => $closed], 'meta' => ['stale' => false]]);
+            $this->assertSame('Finished', $this->race()['result_status']);
+            $sync->mergeFreshSnapshot(['liveMap' => ['456' => $open], 'meta' => ['stale' => false]]);
+            $this->assertSame('Prematch', $this->race()['result_status']);
+            $this->assertSame('Prematch', HorseRacingMatch::query()->where('betfair_match_id', '456')->firstOrFail()->result_status);
+            $sync->mergeBetfairWebSocketData(['456' => ['removed' => true, '_received_at' => microtime(true) - 60]]);
+            $this->assertSame('Prematch', $this->race()['result_status']);
+            $sync->mergeBetfairWebSocketData(['456' => ['win_market_status' => 'CLOSED']]);
+            $this->assertSame('Finished', $this->race()['result_status']);
+        }
+    }
+
+    public function test_recovery_reads_event_and_win_runner_status_without_reopening_closed_or_unknown_books(): void
+    {
+        $sync = app(HorseRacingSyncController::class);
+        $open = $this->event() + ['win_market_status' => 'OPEN'];
+        $eventStatus = $this->event() + ['status' => 'OPEN'];
+        $runnerStatus = $this->event();
+        $runnerStatus['markets'][0]['market_status'] = 'OPEN';
+        $closedRunner = $eventStatus;
+        $closedRunner['markets'][0]['market_status'] = 'CLOSED';
+        foreach ([[$eventStatus, true], [$runnerStatus, true], [$closedRunner, false], [$this->event() + ['status' => 'UNKNOWN'], false]] as [$snapshot, $reopens]) {
+            $sync->mergeFreshSnapshot(['liveMap' => ['456' => $open], 'meta' => ['stale' => false]]);
+            $sync->mergeBetfairWebSocketData(['456' => ['removed' => true]]);
+            $sync->mergeFreshSnapshot(['liveMap' => ['456' => $snapshot], 'meta' => ['stale' => false]]);
+            $this->assertSame($reopens ? 'Prematch' : 'Finished', $this->race()['result_status']);
+        }
+    }
+
+    public function test_statusless_provider_snapshots_recover_batched_future_win_books_in_both_cache_modes(): void
+    {
+        foreach ([false, true] as $individual) {
+            config(['services.horseracing_match_cache' => $individual]);
+            if ($individual) {
+                sportsMatchRecordCache('HorseRacing:matches', activeOnly: false)->migrate();
+            }
+            $sync = app(HorseRacingSyncController::class);
+            $events = [];
+            foreach (range(456, 486) as $id) {
+                $event = $this->event();
+                $event['markets'][0]['marketId'] = (string) $id;
+                $events[(string) $id] = $event;
+            }
+            $sync->mergeFreshSnapshot(['liveMap' => $events, 'meta' => ['stale' => false]]);
+            $sync->mergeBetfairWebSocketData(array_fill_keys(array_keys($events), ['removed' => true]));
+            $this->assertSame(31, HorseRacingMatch::query()->where('result_status', 'Finished')->count());
+            $sync->mergeFreshSnapshot(['liveMap' => $events, 'meta' => ['stale' => true]]);
+            $this->assertSame(31, HorseRacingMatch::query()->where('result_status', 'Finished')->count());
+            $sync->mergeFreshSnapshot(['liveMap' => $events, 'meta' => ['stale' => false]]);
+            $this->assertSame(31, HorseRacingMatch::query()->where('result_status', 'Prematch')->count());
+            $rows = getInRedis('HorseRacing:matches', readOnly: true);
+            $this->assertCount(31, $rows);
+            foreach ($rows as $row) {
+                $this->assertSame('Prematch', $row['result_status']);
+                $this->assertTrue($row['data_sync_complete']);
+            }
+        }
+    }
+
+    public function test_statusless_empty_or_invalid_books_cannot_reopen_finished_races(): void
+    {
+        $sync = app(HorseRacingSyncController::class);
+        $open = $this->event() + ['win_market_status' => 'OPEN'];
+        $empty = $this->event();
+        $empty['markets'] = [];
+        $invalid = $this->event();
+        $invalid['markets'][0]['backOdds'] = 0;
+        foreach ([$empty, $invalid] as $snapshot) {
+            $sync->mergeFreshSnapshot(['liveMap' => ['456' => $open], 'meta' => ['stale' => false]]);
+            $sync->mergeBetfairWebSocketData(['456' => ['removed' => true]]);
+            $sync->mergeFreshSnapshot(['liveMap' => ['456' => $snapshot], 'meta' => ['stale' => false]]);
+            $this->assertSame('Finished', $this->race()['result_status']);
+        }
+    }
+
+    public function test_a_snapshot_gap_between_quotes_does_not_finish_or_drop_either_quote(): void
+    {
+        $first = $this->event(2.4);
+        $first['_next_event'] = ['snapshot_missing' => true, '_next_event' => $this->event(2.2)];
+        $this->process(1, $first);
+        $race = $this->race();
+        $this->assertSame('Prematch', $race['result_status']);
+        $runner = array_values($race['markets']['456_WIN'])[0];
+        $this->assertSame(2.2, $runner['currentBackOdds']);
+        $this->assertSame([2.4, 2.2], array_column($runner['backOddsHistory'], 'odds'));
+    }
+
     public function test_pending_quotes_and_suspension_then_reopening_then_closure_are_applied_in_order(): void
     {
         $event = $this->event();

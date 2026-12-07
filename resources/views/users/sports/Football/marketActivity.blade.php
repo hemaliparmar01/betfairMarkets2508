@@ -1714,10 +1714,10 @@
                     }
                 });
                 function paintMarketQuotes(changed) {
-                    const apply = () => applyMarketQuotes(changed);
+                    const apply = () => paintMarketQuoteCells(changed);
                     return globalThis.preserveLiveLayout ? globalThis.preserveLiveLayout(eventsBody, apply) : apply();
                 }
-                function applyMarketQuotes(changed) {
+                function paintMarketQuoteCells(changed) {
                     const rows = streamTableRows;
                     const write = (element, value, flash = false) => {
                         if (!element || element.textContent.trim() === String(value)) return;

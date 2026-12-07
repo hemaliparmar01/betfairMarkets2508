@@ -71,6 +71,28 @@ class HorseRacingMarketPressureTest extends TestCase
         return Pressure::observe($this->quote(), [], $this->race(), self::START - $remaining, $this->feed());
     }
 
+    public function test_pressure_keeps_current_session_identity_after_json_precision_round_trip(): void
+    {
+        $session = 1796471899.712878;
+        $feed = ['state' => 'live', 'session' => $session];
+        $quote = $this->quote(['liquidity_session' => 1796471899.7129]);
+        $state = Pressure::observe($quote, [], $this->race(), self::START - 500, $feed);
+        $state = Pressure::observe(array_replace($quote, ['backSize' => 9000, 'backOdds' => 1.99, 'layOdds' => 2.01]), $state, $this->race(), self::START - 499, $feed);
+        $precision = ini_get('serialize_precision');
+        try {
+            ini_set('serialize_precision', '14');
+            $state = json_decode(json_encode($state, JSON_THROW_ON_ERROR), true, flags: JSON_THROW_ON_ERROR);
+        } finally {
+            ini_set('serialize_precision', $precision);
+        }
+        $result = Pressure::summary($state, $this->race(), self::START - 499, $feed);
+        $this->assertSame('monitoring', $result['status']);
+        $this->assertSame(1000.0, $result['total']['back_activity']);
+        $changed = Pressure::summary($state, $this->race(), self::START - 499, ['state' => 'live', 'session' => $session + 1]);
+        $this->assertSame('stale', $changed['status']);
+        $this->assertFalse($changed['total']['available']);
+    }
+
     public function test_reductions_estimate_consumption_and_use_the_requested_net_formula(): void
     {
         $state = Pressure::observe($this->quote(['backSize' => 2000, 'backOdds' => 1.99, 'layOdds' => 2.01]),

@@ -32,16 +32,19 @@ class BetfairOddsInbox
         $directory = $this->directory($sport).'/'.sprintf('%020d', $sequence).'-'.hash('sha256', $feed.'|'.$id);
         $this->mkdir(dirname($directory));
         if (is_file($directory.'/meta.json')) {
+            app(BetfairInboxIndex::class)->published(dirname($directory), basename($directory));
+
             return;
         }
         $staging = dirname($directory).'/.incoming-'.bin2hex(random_bytes(12));
         $this->mkdir($staging);
         try {
             $this->write($staging.'/record.gz', $payload);
-            $this->write($staging.'/meta.json', json_encode(['received_at' => $receivedAt, 'ready_at' => microtime(true)], JSON_THROW_ON_ERROR));
+            $this->write($staging.'/meta.json', json_encode(['feed' => $feed, 'received_at' => $receivedAt, 'ready_at' => microtime(true)], JSON_THROW_ON_ERROR));
             if (! rename($staging, $directory)) {
                 throw new RuntimeException('Cannot publish Betfair inbox delivery.');
             }
+            app(BetfairInboxIndex::class)->published(dirname($directory), basename($directory));
         } finally {
             if (is_dir($staging)) {
                 $this->removeDirectory($staging);
@@ -53,47 +56,205 @@ class BetfairOddsInbox
     public function next(string $sport): ?array
     {
         foreach ($this->ready($sport) as $directory) {
-            $parts = $directory.'/parts';
-            if (! is_dir($parts)) {
-                $record = $this->decode(file_get_contents($directory.'/record.gz'));
-                $limit = max(1, min(2048, (int) config('services.betfair_inbox_batch_observations', 256)));
-                $count = 0;
-                foreach ($this->chunks($record['event'], $limit, $record['received_at']) as $index => $event) {
-                    if ($count === 0) {
-                        $this->mkdir($directory.'/preparing');
-                    }
-                    $path = $directory.'/preparing/'.sprintf('%08d', $index).'.gz';
-                    if (! is_file($path)) {
-                        $part = $record;
-                        $part['event'] = $event;
-                        $this->write($path, gzcompress(json_encode($part, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION), 1));
-                    }
-                    $count++;
-                }
-                if ($count === 0) {
-                    throw new RuntimeException('Empty Betfair inbox delivery.');
-                }
-                if (! rename($directory.'/preparing', $parts)) {
-                    throw new RuntimeException('Cannot publish Betfair processing batches.');
-                }
-                unset($record, $part, $event);
-                gc_mem_caches();
+            $record = $this->readDelivery($sport, $directory);
+            if ($record !== null) {
+                return $record;
             }
-            $files = glob($parts.'/*.gz') ?: [];
-            sort($files, SORT_STRING);
-            if ($files === []) {
-                $this->removeDirectory($directory);
-
-                continue;
-            }
-            $record = $this->decode(file_get_contents($files[0]));
-            $record['receipt'] = $files[0];
-            $record['advance_cursor'] = count($files) === 1;
-
-            return $record;
         }
 
         return null;
+    }
+
+    public function quarantineRoot(): string
+    {
+        return rtrim(config('services.betfair_inbox_path', storage_path('app/betfair-odds-inbox')), '/').'-expired';
+    }
+
+    /** Atomically retire an old inbox without walking its millions of delivery files. */
+    public function quarantine(string $sport): ?string
+    {
+        $directory = $this->directory($sport);
+        if (! is_dir($directory)) {
+            return null;
+        }
+        if (is_link($directory)) {
+            throw new RuntimeException('Refusing to quarantine a symlinked inbox.');
+        }
+        $target = $this->quarantineTarget('reset', $sport);
+        if (! rename($directory, $target)) {
+            throw new RuntimeException('Cannot quarantine old Betfair inbox; original deliveries retained.');
+        }
+        $this->mkdir($directory);
+        app(BetfairInboxIndex::class)->invalidate($directory);
+
+        return $target;
+    }
+
+    /** @return array{examined: int, expired: int, applied: bool} */
+    public function expireStale(string $sport, bool $apply, int $limit, float $deadline): array
+    {
+        $examined = 0;
+        $expired = 0;
+        if (! config('betfair_retention.enabled', false)) {
+            return compact('examined', 'expired') + ['applied' => $apply];
+        }
+        do {
+            $moved = 0;
+            foreach ($this->ready($sport) as $directory) {
+                if ($examined >= $limit || microtime(true) >= $deadline) {
+                    break;
+                }
+                $examined++;
+                if (! is_file($directory.'/meta.json')) {
+                    app(BetfairInboxIndex::class)->forget($this->directory($sport), basename($directory));
+
+                    continue;
+                }
+                $meta = json_decode(file_get_contents($directory.'/meta.json'), true, flags: JSON_THROW_ON_ERROR);
+                if (! $this->stale($meta)) {
+                    continue;
+                }
+                $expired++;
+                if ($apply) {
+                    $this->retireDelivery($sport, $directory);
+                    $moved++;
+                }
+            }
+        } while ($apply && $moved > 0 && $examined < $limit && microtime(true) < $deadline);
+
+        return compact('examined', 'expired') + ['applied' => $apply];
+    }
+
+    /** @param array<string, mixed> $meta */
+    private function stale(array $meta): bool
+    {
+        $received = $meta['received_at'] ?? null;
+
+        return config('betfair_retention.enabled', false) && is_numeric($received) && is_finite((float) $received)
+            && (float) $received < microtime(true) - max(30, (int) config('betfair_retention.pending_ttl_seconds', 300));
+    }
+
+    private function quarantineTarget(string $kind, string $sport): string
+    {
+        $root = $this->quarantineRoot();
+        if (is_link($root)) {
+            throw new RuntimeException('Refusing to use a symlinked Betfair quarantine.');
+        }
+        $this->mkdir($root);
+
+        return $root.'/'.$kind.'-'.$sport.'-'.time().'-'.bin2hex(random_bytes(8));
+    }
+
+    private function retireDelivery(string $sport, string $directory): void
+    {
+        $target = $this->quarantineTarget('expired', $sport);
+        if (! rename($directory, $target)) {
+            throw new RuntimeException('Cannot retire stale Betfair delivery.');
+        }
+        app(BetfairInboxIndex::class)->acknowledged($this->directory($sport), basename($directory));
+    }
+
+    /** @return list<array<string, mixed>> */
+    public function nextBatch(string $sport, int $limit = 25, bool $distinctSequences = false, bool $includePartialEvents = false): array
+    {
+        $records = [];
+        $bytes = 0;
+        $examined = 0;
+        $deadline = microtime(true) + 5;
+        foreach ($this->ready($sport) as $directory) {
+            if (++$examined > 1000 || microtime(true) >= $deadline) {
+                break;
+            }
+            if (! $distinctSequences && $records !== [] && (int) substr(basename($directory), 0, 20) !== $records[0]['sequence']) {
+                break;
+            }
+            $feed = app(BetfairInboxIndex::class)->feed($this->directory($sport), $directory);
+            if ($records !== [] && $feed !== null && $feed !== $records[0]['feed']) {
+                if ($distinctSequences) {
+                    continue;
+                }
+                break;
+            }
+            $record = $this->readDelivery($sport, $directory);
+            if ($record === null) {
+                continue;
+            }
+            if ($records !== [] && $record['feed'] !== $records[0]['feed']) {
+                if ($distinctSequences) {
+                    continue;
+                }
+                break;
+            }
+            if ($records !== [] && ((! $includePartialEvents && ! $record['advance_cursor']) || in_array($record['id'], array_column($records, 'id'), true))) {
+                break;
+            }
+            $records[] = $record;
+            $bytes += strlen(json_encode($record['event'], JSON_THROW_ON_ERROR));
+            if ((! $includePartialEvents && ! $record['advance_cursor']) || count($records) >= max(1, min(100, $limit)) || $bytes >= 8388608) {
+                break;
+            }
+        }
+
+        if ($records !== []) {
+            $records[0]['batch_bytes'] = $bytes;
+        }
+
+        return $records;
+    }
+
+    /** @return array<string, mixed>|null */
+    private function readDelivery(string $sport, string $directory): ?array
+    {
+        if (! is_file($directory.'/meta.json')) {
+            app(BetfairInboxIndex::class)->forget($this->directory($sport), basename($directory));
+
+            return null;
+        }
+        $meta = json_decode(file_get_contents($directory.'/meta.json'), true, flags: JSON_THROW_ON_ERROR);
+        if ($this->stale($meta)) {
+            $this->retireDelivery($sport, $directory);
+
+            return null;
+        }
+        $parts = $directory.'/parts';
+        if (! is_dir($parts)) {
+            $record = $this->decode(file_get_contents($directory.'/record.gz'));
+            $limit = max(1, min(2048, (int) config('services.betfair_inbox_batch_observations', 256)));
+            $count = 0;
+            foreach ($this->chunks($record['event'], $limit, $record['received_at']) as $index => $event) {
+                if ($count === 0) {
+                    $this->mkdir($directory.'/preparing');
+                }
+                $path = $directory.'/preparing/'.sprintf('%08d', $index).'.gz';
+                if (! is_file($path)) {
+                    $part = $record;
+                    $part['event'] = $event;
+                    $this->write($path, gzcompress(json_encode($part, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION), 1));
+                }
+                $count++;
+            }
+            if ($count === 0) {
+                throw new RuntimeException('Empty Betfair inbox delivery.');
+            }
+            if (! rename($directory.'/preparing', $parts)) {
+                throw new RuntimeException('Cannot publish Betfair processing batches.');
+            }
+            unset($record, $part, $event);
+            gc_mem_caches();
+        }
+        $files = glob($parts.'/*.gz') ?: [];
+        sort($files, SORT_STRING);
+        if ($files === []) {
+            $this->removeDirectory($directory);
+            app(BetfairInboxIndex::class)->acknowledged($this->directory($sport), basename($directory));
+
+            return null;
+        }
+        $record = $this->decode(file_get_contents($files[0]));
+        $record['receipt'] = $files[0];
+        $record['advance_cursor'] = count($files) === 1;
+
+        return $record;
     }
 
     public function acknowledge(string $sport, string $receipt): void
@@ -111,10 +272,12 @@ class BetfairOddsInbox
         $directory = dirname($receipt, 2);
         if ((glob($directory.'/parts/*.gz') ?: []) === []) {
             $this->removeDirectory($directory);
+            app(BetfairInboxIndex::class)->acknowledged($this->directory($sport), basename($directory));
         } else {
             $meta = json_decode(file_get_contents($directory.'/meta.json'), true, flags: JSON_THROW_ON_ERROR);
             $meta['ready_at'] = microtime(true);
             $this->write($directory.'/meta.json', json_encode($meta, JSON_THROW_ON_ERROR));
+            app(BetfairInboxIndex::class)->published($this->directory($sport), basename($directory));
         }
     }
 
@@ -156,25 +319,7 @@ class BetfairOddsInbox
     /** @return list<string> */
     private function ready(string $sport): array
     {
-        $first = [];
-        foreach ($this->directories($sport) as $directory) {
-            $event = substr(basename($directory), 21);
-            if (! isset($first[$event]) || strcmp($directory, $first[$event]) < 0) {
-                $first[$event] = $directory;
-            }
-        }
-        $priorities = [];
-        foreach ($first as $directory) {
-            $json = @file_get_contents($directory.'/meta.json');
-            if ($json !== false) {
-                $meta = json_decode($json, true, flags: JSON_THROW_ON_ERROR);
-                $priorities[$directory] = (float) ($meta['ready_at'] ?? $meta['received_at']);
-            }
-        }
-        $ready = array_keys($priorities);
-        usort($ready, static fn (string $a, string $b): int => ($priorities[$a] <=> $priorities[$b]) ?: strcmp($a, $b));
-
-        return $ready;
+        return app(BetfairInboxIndex::class)->ready($this->directory($sport));
     }
 
     /** @return Generator<int, string> */

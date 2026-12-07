@@ -103,6 +103,7 @@ class BetfairPendingOddsTest extends TestCase
         $pending = app(BetfairPendingOdds::class);
         $pending->put('horseracing', 'horse_prematch', '456', $this->event(), 1, 1000.0);
         $listener = $this->mock(ListenBetfairOdds::class);
+        $listener->shouldReceive('processingPhases')->andReturn([]);
         $listener->shouldReceive('processQueuedChanges')->once()->andReturnUsing(function () use ($pending): array {
             $pending->put('horseracing', 'horse_prematch', '456', $this->event(2.34), 2, 1001.0);
 

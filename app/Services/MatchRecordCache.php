@@ -320,7 +320,8 @@ LUA, [$this->recordKey((string) $key), $this->catalogKey(), (string) $key, time(
                 $raw = Redis::get($recordKey);
                 $current = json_decode($raw ?? '[]', true) ?? [];
                 $match = $current === [] ? $incoming : $this->mergeChanges($before, $incoming, $current);
-                if (($current['result_status'] ?? '') === 'Finished' && ($match['result_status'] ?? '') !== 'Finished') {
+                $verifiedRaceReopening = MatchBackup::canReopenRace($incoming, $current, $this->sport());
+                if (($current['result_status'] ?? '') === 'Finished' && ($match['result_status'] ?? '') !== 'Finished' && ! $verifiedRaceReopening) {
                     $match = $current;
                 }
                 $incomingSequence = (int) ($incoming['provider_lifecycle']['sequence'] ?? 0);

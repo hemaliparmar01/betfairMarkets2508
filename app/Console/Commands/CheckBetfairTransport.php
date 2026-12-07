@@ -29,7 +29,7 @@ class CheckBetfairTransport extends Command
         }
         $at = (int) ($connection['at'] ?? 0);
         $age = $at > 0 ? max(0, time() - $at) : null;
-        $stalled = ($connection['state'] ?? '') === 'connected' && $age !== null && $age > $maxAge;
+        $stalled = in_array($connection['state'] ?? '', ['connected', 'disconnected'], true) && $age !== null && $age > $maxAge;
         $this->line(json_encode(['restart_suggested' => $stalled, 'state' => $connection['state'] ?? 'unknown',
             'heartbeat_age_seconds' => $age, 'checked_at' => time()], JSON_THROW_ON_ERROR));
 

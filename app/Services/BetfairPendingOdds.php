@@ -145,10 +145,14 @@ LUA, 4, ...[...$keys, $member, $payload, (string) $sequence]);
     }
 
     /** Discard only this sport's unprocessed Betfair buffer during a paused fresh cutover. */
-    public function discard(string $sport): void
+    public function discard(string $sport, bool $quarantineInbox = false): void
     {
         $this->connection()->del(...$this->keys($sport));
-        app(BetfairOddsInbox::class)->discard($sport);
+        if ($quarantineInbox) {
+            app(BetfairOddsInbox::class)->quarantine($sport);
+        } else {
+            app(BetfairOddsInbox::class)->discard($sport);
+        }
     }
 
     /** @return list<string> */

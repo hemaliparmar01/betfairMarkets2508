@@ -467,3 +467,40 @@ test('a restored quiet book is accepted over WS after a removal even without a n
     timer.advance(3000);
     assert.equal(painted.length, 2);
 });
+
+test('the complete quote merge and stable-layout paint pipeline updates once without recursive calls', async () => {
+    const { readFileSync } = await import('node:fs');
+    const vm = await import('node:vm');
+    const { marketStreamKey } = await import('../../resources/users/js/marketActivityStream.js');
+    const source = readFileSync(new URL('../../resources/views/users/sports/Football/marketActivity.blade.php', import.meta.url), 'utf8');
+    const code = source.slice(source.indexOf('function paintMarketQuotes(changed)'), source.indexOf('async function refreshSelectedMarket()'))
+        .replace(/@json\(__\('([^']*)'\)\)/g, (_, text) => JSON.stringify(text));
+    const element = () => ({ textContent: '', classList: { [Symbol.iterator]: function* () {}, add() {}, remove() {} } });
+    const selectors = ['.odds-cell-back', '.size-cell-back', '.odds-cell-lay', '.size-cell-lay', '.col-fav .compact-name'];
+    const cells = Object.fromEntries(selectors.map(selector => [selector, element()]));
+    const indicators = Array.from({ length: 4 }, element);
+    const row = { querySelector: selector => cells[selector], querySelectorAll: () => indicators };
+    Object.defineProperty(row, 'innerHTML', { set() { throw new Error('Existing row must remain mounted'); } });
+    const selected = event();
+    let paints = 0; let filters = 0; let schedules = 0;
+    const context = {
+        events: [selected], streamEventIndexes: new Map([[marketStreamKey(selected), 0]]),
+        streamTableRows: new Map([['7', row]]), eventsBody: {}, marketRowVersions: {}, currentEventId: null,
+        window: { marketStreamKey, mergeMarketQuote },
+        preserveLiveLayout(root, update) { assert.equal(root, context.eventsBody); paints++; return update(); },
+        fmtSize: String, balanceText: String, balanceClass: String, momentumText: String,
+        momentumClass: String, deltaClass: String, volText: String, volClass: String,
+        applyStartFilter() { filters++; }, scheduleAvailability() { schedules++; },
+    };
+    vm.createContext(context); vm.runInContext(code, context);
+    context.applyMarketQuotes([quote()]);
+    assert.equal(context.events[0].lastMarketUpdate, 2);
+    assert.equal(cells['.odds-cell-back'].textContent, '1.80');
+    assert.equal(cells['.odds-cell-lay'].textContent, '1.82');
+    assert.equal(cells['.size-cell-back'].textContent, '1600');
+    assert.equal(paints, 1); assert.equal(filters, 1); assert.equal(schedules, 1);
+    context.paintMarketQuotes([context.events[0]]);
+    assert.equal(paints, 2);
+    assert.equal(filters, 1);
+    assert.equal(context.streamTableRows.get('7'), row);
+});

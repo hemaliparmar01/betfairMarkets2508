@@ -1383,6 +1383,61 @@ class FixturesAuditTest extends TestCase
         $this->getJson(route('football.pinnacle-odds'))->assertOk()->assertJsonPath('data.0.bf_back', null);
     }
 
+    public function test_pinnacle_compares_each_alternative_total_line_and_prefers_a_dedicated_market_in_cache_and_database(): void
+    {
+        config(['services.sportsmeld.key' => null]);
+        $this->withoutMiddleware(CustomerAuthService::class);
+        $this->app['auth']->guard('customers')->setUser(new Customer(['trial_ends_at' => now()->addDay()]));
+        app()->instance(FootballSyncController::class, $this->sync());
+        foreach (['2026_10_01_000003_create_football_matches_table.php', '2026_10_01_000004_create_football_markets_table.php', '2026_11_05_070607_create_pinnacle_betfair_events_table.php', '2026_11_16_164658_create_pinnacle_betfair_team_aliases_table.php', '2026_11_06_193054_create_pinnacle_drop_archives_table.php'] as $migration) {
+            (require database_path('migrations/'.$migration))->up();
+        }
+        $start = time() + 3600;
+        $match = ['unique_key' => 'agf-twente', 'betfair_match_id' => '900', 'team1' => 'AGF', 'team2' => 'FC Twente',
+            'timestamp' => $start, 'data_sync_complete' => true, 'result_status' => 'Prematch', 'markets' => []];
+        DB::table('football_matches')->insert(['unique_key' => $match['unique_key'], 'betfair_match_id' => '900', 'team1' => 'AGF', 'team2' => 'FC Twente',
+            'start_timestamp' => $start, 'result_status' => 'Prematch', 'data_sync_complete' => true, 'payload' => '{}']);
+        $alerts = [];
+        $runners = [];
+        foreach ([15 => 1.25, 25 => 1.70, 35 => 2.90, 45 => 5.10] as $line => $price) {
+            $alerts[] = ['alerted' => time(), 'id' => 100, 'sport' => 'soccer', 'home' => 'AGF', 'away' => 'FC Twente',
+                'starts' => $start, 'sect' => 'totals', 'outcome' => 'over', 'point' => $line / 10, 'period' => 0, 'from_price' => 2.1, 'to_price' => 2.0];
+            foreach (['Over', 'Under'] as $side) {
+                $runners[] = ['marketType' => 'ALT_TOTAL_GOALS', 'marketId' => 'alt', 'runnerId' => $side.$line,
+                    'runner' => $side.' +'.($line / 10), 'handicap' => $line / 10, 'currentBackOdds' => $side === 'Over' ? $price : 1.5];
+            }
+        }
+        $native = ['marketType' => 'OVER_UNDER_25', 'marketId' => 'native', 'runnerId' => 'native-over', 'runner' => 'Over 2.5 Goals', 'currentBackOdds' => 1.74];
+        foreach ([...$runners, $native] as $index => $runner) {
+            DB::table('football_markets')->insert(['selection_key' => 'runner-'.$index, 'football_match_unique_key' => $match['unique_key'],
+                'market_id' => $runner['marketId'], 'market_type' => $runner['marketType'], 'payload' => json_encode($runner)]);
+        }
+        Redis::shouldReceive('get')->andReturnUsing(function (string $key) use (&$match, $alerts): ?string {
+            return match ($key) {
+                'Football:matches' => json_encode([$match]),
+                'Pinnacle:drops' => json_encode(['alerts' => $alerts]),
+                default => null,
+            };
+        });
+        Redis::shouldReceive('getrange')->with('Football:matches', 0, 2097152)->andReturnUsing(function () use (&$match): string {
+            return json_encode([$match]);
+        });
+        foreach ([[], [$runners, [$native]]] as $markets) {
+            $match['markets'] = $markets;
+            $response = $this->getJson(route('football.pinnacle-odds'))->assertOk();
+            $quotes = [];
+            foreach ($response->json('data') as $alert) {
+                $quotes[(string) $alert['point']] = $alert['bf_back'];
+            }
+            $this->assertSame(['1.5' => 1.25, '2.5' => 1.74, '3.5' => 2.9, '4.5' => 5.1], $quotes);
+        }
+        $match['markets'] = [array_map(static fn (array $runner): array => array_replace($runner, ['market_status' => 'SUSPENDED']), [...$runners, $native])];
+        $response = $this->getJson(route('football.pinnacle-odds'))->assertOk();
+        foreach ($response->json('data') as $alert) {
+            $this->assertNull($alert['bf_back']);
+        }
+    }
+
     public function test_pinnacle_binary_selections_use_cached_parent_teams_and_never_become_fixture_names(): void
     {
         (require database_path('migrations/2026_10_01_000003_create_football_matches_table.php'))->up();

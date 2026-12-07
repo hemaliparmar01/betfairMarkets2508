@@ -34,9 +34,8 @@ class HorseRacingSyncController extends Controller
 
             return [];
         }
-        $events = $data['liveMap'];
-        unset($response, $data);
-        if ($this->mergeBetfairWebSocketData($events, false, true)) {
+        unset($response);
+        if ($this->mergeFreshSnapshot($data)) {
             try {
                 Event::dispatch(new HorseRacingSportsScoreUpdated);
             } catch (Throwable $e) {
@@ -45,6 +44,77 @@ class HorseRacingSyncController extends Controller
         }
 
         return $includeMatches ? (getInRedis('HorseRacing:matches') ?? []) : [];
+    }
+
+    /** @param array<string, mixed> $data */
+    public function mergeFreshSnapshot(array $data): ?bool
+    {
+        if (! is_array($data['liveMap'] ?? null) || ($data['meta']['stale'] ?? true)) {
+            return false;
+        }
+        $events = $data['liveMap'];
+        foreach ($events as &$event) {
+            unset($event['_verified_open_snapshot_at']);
+            $status = $this->snapshotWinMarketStatus($event);
+            if ($status !== null) {
+                $event['win_market_status'] = $status;
+            }
+            if (($event['win_market_status'] ?? null) === 'OPEN'
+                && ! empty($event['openTimestamp']) && Carbon::parse($event['openTimestamp'])->timestamp > time()) {
+                $event['_verified_open_snapshot_at'] = microtime(true);
+            }
+        }
+        unset($event);
+
+        return $this->mergeBetfairWebSocketData($events, false, true);
+    }
+
+    /** @param array<string, mixed> $event */
+    private function snapshotWinMarketStatus(array $event): ?string
+    {
+        $values = [$event['win_market_status'] ?? null, $event['market_status'] ?? null, $event['status'] ?? null];
+        $hasValidWinQuote = false;
+        foreach ($event['markets'] ?? [] as $runner) {
+            if (($runner['marketType'] ?? '') !== 'WIN') {
+                continue;
+            }
+            $values[] = $runner['market_status'] ?? $runner['status'] ?? null;
+            $valid = ! empty($runner['runnerId']) && ! empty($runner['marketId']);
+            foreach (['backOdds', 'layOdds', 'backSize', 'laySize'] as $field) {
+                $value = $runner[$field] ?? null;
+                $valid = $valid && is_numeric($value) && is_finite((float) $value)
+                    && (float) $value >= 0;
+            }
+            $hasValidWinQuote = $hasValidWinQuote || ($valid && (float) $runner['backOdds'] > 1
+                && (float) $runner['layOdds'] > 1 && (float) $runner['backSize'] + (float) $runner['laySize'] > 0);
+        }
+        $statuses = [];
+        $unknown = false;
+        foreach ($values as $value) {
+            if ($value === null || $value === '') {
+                continue;
+            }
+            if (! is_string($value) || ! in_array(strtoupper($value), ['OPEN', 'CLOSED', 'SUSPENDED'], true)) {
+                $unknown = true;
+
+                continue;
+            }
+            $statuses[] = strtoupper($value);
+        }
+        foreach (['CLOSED', 'SUSPENDED'] as $status) {
+            if (in_array($status, $statuses, true)) {
+                return $status;
+            }
+        }
+        if ($unknown || ($event['removed'] ?? false)) {
+            return null;
+        }
+        if (in_array('OPEN', $statuses, true)) {
+            return 'OPEN';
+        }
+
+        // This provider's fresh livemap omits status fields; a complete WIN quote supplies snapshot evidence.
+        return ($event['sport'] ?? '') === 'horse_racing' && $hasValidWinQuote ? 'OPEN' : null;
     }
 
     public function mergeBetfairWebSocketData(array $events, bool $isLive = false, bool $isSnapshot = false, bool $deferIfBusy = false, bool $deferPersistence = false): ?bool
@@ -68,7 +138,7 @@ class HorseRacingSyncController extends Controller
             if ($isSnapshot) {
                 foreach ($index['matches'] as $race) {
                     if (($race['result_status'] ?? '') !== 'Finished' && ! array_key_exists((string) $race['betfair_match_id'], $events)) {
-                        $events[(string) $race['betfair_match_id']] = ['removed' => true];
+                        $events[(string) $race['betfair_match_id']] = ['snapshot_missing' => true];
                     }
                 }
             }
@@ -118,7 +188,7 @@ class HorseRacingSyncController extends Controller
             if ($isSnapshot) {
                 foreach ($matches as $race) {
                     if (($race['result_status'] ?? '') !== 'Finished' && ! array_key_exists((string) $race['betfair_match_id'], $events)) {
-                        $events[(string) $race['betfair_match_id']] = ['removed' => true];
+                        $events[(string) $race['betfair_match_id']] = ['snapshot_missing' => true];
                     }
                 }
             }
@@ -126,7 +196,23 @@ class HorseRacingSyncController extends Controller
             foreach ($events as $raceId => $event) {
                 $key = 'horseracing|'.$raceId;
                 $before = $matches[$key] ?? null;
-                if (($before['result_status'] ?? null) === 'Finished') {
+                $terminal = ($event['removed'] ?? false) || ($event['win_market_status'] ?? '') === 'CLOSED';
+                if ($terminal && isset($event['_received_at'])
+                    && (float) ($before['_verified_open_snapshot_at'] ?? 0) > (float) $event['_received_at']) {
+                    continue;
+                }
+                $verifiedReopening = ($event['win_market_status'] ?? null) === 'OPEN'
+                    && (float) ($event['_verified_open_snapshot_at'] ?? 0) >= $now - 30
+                    && ! empty($event['openTimestamp']) && Carbon::parse($event['openTimestamp'])->timestamp > $now;
+                if (($before['result_status'] ?? null) === 'Finished' && ! $verifiedReopening) {
+                    continue;
+                }
+                if ($event['snapshot_missing'] ?? false) {
+                    if ($before !== null && ($before['feed_available'] ?? true)) {
+                        $matches[$key]['feed_available'] = false;
+                        $changed[$key] = $matches[$key];
+                    }
+
                     continue;
                 }
                 if (($event['removed'] ?? false) === true || ($event['win_market_status'] ?? null) === 'CLOSED') {
@@ -159,6 +245,9 @@ class HorseRacingSyncController extends Controller
                     'team1' => $event['team1'] ?? $before['team1'] ?? '', 'team2' => $event['team2'] ?? $before['team2'] ?? '',
                     'tournament' => $event['tournament'] ?? $before['tournament'] ?? '', 'timestamp' => Carbon::parse($event['openTimestamp'])->timestamp,
                     'result_status' => 'Prematch', 'minutes_status' => 'Prematch', 'feed_available' => true, 'market_status' => $event['win_market_status'] ?? 'OPEN']);
+                if ($verifiedReopening) {
+                    $race['_verified_open_snapshot_at'] = $event['_verified_open_snapshot_at'];
+                }
                 $country = data_get($event, 'country.name') ?? data_get($event, 'country.code') ?? data_get($event, 'country.alpha2') ?? $event['country'] ?? $event['countryCode'] ?? $event['country_code'] ?? null;
                 if (is_string($country) && trim($country) !== '') {
                     $race['country'] = trim($country);
@@ -456,7 +545,10 @@ class HorseRacingSyncController extends Controller
             }
         }
         $keys = array_column($rows, 'unique_key');
-        $frozen = HorseRacingMatch::query()->whereIn('unique_key', $keys)->where('result_status', 'Finished')->pluck('unique_key')->all();
+        $verifiedReopenings = array_column(array_filter($matches, static fn (array $race): bool => ($race['result_status'] ?? '') === 'Prematch'
+            && ($race['market_status'] ?? '') === 'OPEN' && (int) ($race['timestamp'] ?? 0) > time()
+            && (float) ($race['_verified_open_snapshot_at'] ?? 0) >= microtime(true) - 30), 'unique_key');
+        $frozen = HorseRacingMatch::query()->whereIn('unique_key', $keys)->whereNotIn('unique_key', $verifiedReopenings)->where('result_status', 'Finished')->pluck('unique_key')->all();
         $rows = array_values(array_filter($rows, static fn (array $row): bool => ! in_array($row['unique_key'], $frozen, true)));
         $selections = array_values(array_filter($selections, static fn (array $row): bool => ! in_array($row['horse_racing_match_unique_key'], $frozen, true)));
         foreach (array_chunk($rows, 50) as $chunk) {

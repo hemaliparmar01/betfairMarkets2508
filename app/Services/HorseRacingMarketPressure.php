@@ -40,7 +40,7 @@ class HorseRacingMarketPressure
             $point = array_replace($quote, $update);
             $at = (float) ($point['observed_at'] ?? $now);
             if ($at >= $start || $at > $now || $now - $at > 75
-                || (float) ($point['liquidity_session'] ?? 0) !== (float) ($feed['session'] ?? 0)
+                || ! BetfairFeedSession::matches($point['liquidity_session'] ?? null, $feed['session'] ?? null)
                 || ($point['liquidity_feed'] ?? '') !== 'horse_prematch') {
                 continue;
             }
@@ -131,7 +131,7 @@ class HorseRacingMarketPressure
         $stopped = $start > 0 && $now >= $start;
         $status = $start <= 0 || $now < $start - 600 ? 'waiting' : ($stopped ? 'stopped' : 'collecting');
         $known = ($state['start'] ?? null) === $start && isset($state['total'], $state['final_five']);
-        $healthy = ($feed['state'] ?? '') === 'live' && (float) ($feed['session'] ?? 0) === (float) ($state['session'] ?? -1)
+        $healthy = ($feed['state'] ?? '') === 'live' && BetfairFeedSession::matches($feed['session'] ?? null, $state['session'] ?? null)
             && ($race['result_status'] ?? '') !== 'Finished'
             && ! in_array($race['market_status'] ?? 'OPEN', ['SUSPENDED', 'CLOSED'], true);
         if ($status !== 'waiting' && ! $stopped && $known) {

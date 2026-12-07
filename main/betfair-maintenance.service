@@ -1,0 +1,15 @@
+[Unit]
+Description=BF Markets stale sports data retention and storage safeguards
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=/
+ExecStart=/usr/bin/python3 -I /usr/local/libexec/bfmarkets-maintenance.py --apply
+TimeoutStartSec=180
+Nice=19
+IOSchedulingClass=idle
+CPUQuota=25%
+MemoryHigh=256M
+MemoryMax=512M

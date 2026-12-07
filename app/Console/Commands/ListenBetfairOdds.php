@@ -31,6 +31,7 @@ use App\Models\FootballMarket;
 use App\Models\FootballMatch;
 use App\Services\BetfairOddsInbox;
 use App\Services\BetfairOrderBook;
+use App\Services\FootballMatchCache;
 use App\Services\MarketActivityStream;
 use App\Services\SportsMatchCache;
 use Illuminate\Console\Command;
@@ -55,6 +56,8 @@ class ListenBetfairOdds extends Command
     protected $description = 'Listen to Betfair odds updates for all supported sports';
 
     private float $lastHealthHeartbeat = 0;
+
+    private bool $dispatchingPendingChanges = false;
 
     /** @var array<string, array{int, int}> */
     private array $feedSequences = [];
@@ -281,7 +284,7 @@ class ListenBetfairOdds extends Command
                             $knownRaces = $index['matches'] ?? getInRedis($cacheKey, readOnly: true) ?? [];
                             foreach ($knownRaces as $race) {
                                 if (($race['result_status'] ?? '') !== 'Finished' && ! isset($books[$feed][(string) $race['betfair_match_id']])) {
-                                    $changedEvents[(string) $race['betfair_match_id']] = ['removed' => true];
+                                    $changedEvents[(string) $race['betfair_match_id']] = $feed === 'horse_prematch' ? ['snapshot_missing' => true] : ['removed' => true];
                                 }
                             }
                             unset($index, $knownRaces);
@@ -358,7 +361,7 @@ class ListenBetfairOdds extends Command
                     foreach ($changedEvents as $eventId => $event) {
                         $event['_liquidity_session'] = $connectedAt;
                         $event['_liquidity_feed'] = $feed;
-                        $terminal = $racing && (($event['removed'] ?? false) || in_array($event['win_market_status'] ?? $event['status'] ?? '', ['SUSPENDED', 'CLOSED'], true));
+                        $terminal = $racing && (($event['snapshot_missing'] ?? false) || ($event['removed'] ?? false) || in_array($event['win_market_status'] ?? $event['status'] ?? '', ['SUSPENDED', 'CLOSED'], true));
                         if ($terminal && isset($pendingChanges[$feed][$eventId])) {
                             try {
                                 $this->dispatchPendingChanges($pendingChanges);
@@ -371,7 +374,7 @@ class ListenBetfairOdds extends Command
                             while (isset($pending['_next_event'])) {
                                 $pending = &$pending['_next_event'];
                             }
-                            if ($terminal || ($pending['removed'] ?? false) || in_array($pending['win_market_status'] ?? $pending['status'] ?? '', ['SUSPENDED', 'CLOSED'], true)) {
+                            if ($terminal || ($pending['snapshot_missing'] ?? false) || ($pending['removed'] ?? false) || in_array($pending['win_market_status'] ?? $pending['status'] ?? '', ['SUSPENDED', 'CLOSED'], true)) {
                                 $pending = &$pending['_next_event'];
                             }
                             $pending = $this->bufferOddsEvent($pending ?? [], $event, microtime(true));
@@ -383,8 +386,8 @@ class ListenBetfairOdds extends Command
                     }
 
                     if ($flushTimer === null) {
-                        $flushTimer = EventLoop::repeat(0.25, function () use (&$flushTimer, &$pendingChanges, &$nextFlushAt, &$books): void {
-                            if (microtime(true) < $nextFlushAt) {
+                        $flushTimer = EventLoop::repeat(0.25, function (string $callbackId) use (&$flushTimer, &$pendingChanges, &$nextFlushAt, &$books): void {
+                            if ($flushTimer !== $callbackId || $this->dispatchingPendingChanges || microtime(true) < $nextFlushAt) {
                                 return;
                             }
 
@@ -397,11 +400,14 @@ class ListenBetfairOdds extends Command
                                 ]);
                             }
 
+                            if ($flushTimer !== $callbackId) {
+                                return;
+                            }
+
                             reportSportsListenerMemory('betfair', fn (): array => $this->orderBookMemoryContext($books, $pendingChanges));
 
                             if ($pendingChanges['live'] === [] && $pendingChanges['prematch'] === [] && ($pendingChanges['greyhounds'] ?? []) === [] && ($pendingChanges['horse_prematch'] ?? []) === []) {
-                                EventLoop::cancel($flushTimer);
-                                $flushTimer = null;
+                                $this->cancelFlushTimer($flushTimer, $callbackId);
                             } else {
                                 $nextFlushAt = microtime(true) + 2;
                             }
@@ -434,10 +440,7 @@ class ListenBetfairOdds extends Command
                     EventLoop::cancel($transportTimer);
                 }
                 Cache::store('redis')->put('Betfair:racing:connection', ['state' => 'disconnected', 'at' => time()], 86400);
-                if ($flushTimer !== null) {
-                    EventLoop::cancel($flushTimer);
-                    $flushTimer = null;
-                }
+                $this->cancelFlushTimer($flushTimer);
 
                 try {
                     $socket?->close();
@@ -575,6 +578,32 @@ class ListenBetfairOdds extends Command
     /** @param array<string, array<string|int, array<string, mixed>>> $pendingChanges */
     private function dispatchPendingChanges(array &$pendingChanges): void
     {
+        if ($this->dispatchingPendingChanges) {
+            return;
+        }
+        $this->dispatchingPendingChanges = true;
+        try {
+            $this->persistPendingChanges($pendingChanges);
+        } finally {
+            $this->dispatchingPendingChanges = false;
+        }
+    }
+
+    private function cancelFlushTimer(?string &$timer, ?string $callbackId = null): void
+    {
+        $callbackId ??= $timer;
+        if ($callbackId === null) {
+            return;
+        }
+        EventLoop::cancel($callbackId);
+        if ($timer === $callbackId) {
+            $timer = null;
+        }
+    }
+
+    /** @param array<string, array<string|int, array<string, mixed>>> $pendingChanges */
+    private function persistPendingChanges(array &$pendingChanges): void
+    {
         foreach ($pendingChanges as $feed => $events) {
             $groups = [];
             foreach ($events as $id => $event) {
@@ -596,8 +625,11 @@ class ListenBetfairOdds extends Command
                     $sequence = (int) Redis::incr('Betfair:processing:sequence');
                     $written = 0;
                     foreach ($entries as $id => $event) {
+                        $event = $pendingChanges[$feed][$id] ?? $event;
                         $inbox->append($sport, $feed, (string) $id, $event, $sequence, (float) ($event['_received_at'] ?? microtime(true)));
-                        unset($pendingChanges[$feed][$id]);
+                        if (($pendingChanges[$feed][$id] ?? null) === $event) {
+                            unset($pendingChanges[$feed][$id]);
+                        }
                         if (++$written % 25 === 0) {
                             delay(0.001);
                         }
@@ -621,6 +653,7 @@ class ListenBetfairOdds extends Command
      */
     public function processQueuedChanges(string $feed, array $events): array
     {
+        $this->processingPhases = [];
         $pending = [$feed => $events];
         do {
             $before = $pending[$feed];
@@ -630,6 +663,20 @@ class ListenBetfairOdds extends Command
         } while (($pending[$feed] ?? []) !== [] && $pending[$feed] !== $before);
 
         return $pending[$feed] ?? [];
+    }
+
+    /** @var array<string, float> */
+    private array $processingPhases = [];
+
+    /** @return array<string, float> */
+    public function processingPhases(): array
+    {
+        return $this->processingPhases;
+    }
+
+    private function recordProcessingPhase(string $phase, float $startedAt): void
+    {
+        $this->processingPhases[$phase] = round(($this->processingPhases[$phase] ?? 0) + (microtime(true) - $startedAt) * 1000, 1);
     }
 
     private function flushPendingChanges(array &$pendingChanges, bool $isolated = false): bool
@@ -811,18 +858,24 @@ class ListenBetfairOdds extends Command
         return ($row['marketId'] ?? '').' '.($row['runnerId'] ?? '').' '.($normalizedHandicap === '-0' || $normalizedHandicap === '' ? '0' : $normalizedHandicap);
     }
 
-    private function updateFootballCache(array $events, bool $isLive): bool
+    private function updateFootballCache(array $events, bool $isLive, ?array $index = null, bool $indexResolved = false): bool
     {
+        if (! $indexResolved) {
+            $startedAt = microtime(true);
+            $cache = app(FootballMatchCache::class);
+            $index = $cache->active() ? $cache->index(ordered: false) : getInRedis('Football:matches', fixtureIndex: true);
+            $this->recordProcessingPhase('fixture_index_ms', $startedAt);
+        }
         if (count($events) > 25) {
             $updated = false;
             foreach (array_chunk($events, 25, preserve_keys: true) as $batch) {
-                $updated = $this->updateFootballCache($batch, $isLive) || $updated;
+                $updated = $this->updateFootballCache($batch, $isLive, $index, true) || $updated;
             }
 
             return $updated;
         }
 
-        $index = getInRedis('Football:matches', fixtureIndex: true);
+        $startedAt = microtime(true);
         if ($index !== null) {
             $candidates = array_filter($index['matches'], static fn (array $match): bool => ($match['result_status'] ?? '') !== 'Finished'
                 && isset($events[(string) ($match['betfair_match_id'] ?? '')]));
@@ -833,6 +886,8 @@ class ListenBetfairOdds extends Command
         } else {
             $matches = getInRedis('Football:matches') ?? [];
         }
+        $this->recordProcessingPhase('record_read_ms', $startedAt);
+        $startedAt = microtime(true);
         $existingMatches = $matches;
         $databaseOnly = [];
         $visibleEventIds = array_column(array_filter($matches, static fn (array $match): bool => ($match['result_status'] ?? '') !== 'Finished'
@@ -869,8 +924,10 @@ class ListenBetfairOdds extends Command
             }
         }
 
+        $this->recordProcessingPhase('database_lookup_ms', $startedAt);
+        $startedAt = microtime(true);
         $supportedMarkets = [
-            'MATCH_ODDS', 'OVER_UNDER_05', 'OVER_UNDER_15', 'OVER_UNDER_25', 'OVER_UNDER_35',
+            'MATCH_ODDS', 'ALT_TOTAL_GOALS', 'OVER_UNDER_05', 'OVER_UNDER_15', 'OVER_UNDER_25', 'OVER_UNDER_35',
             'OVER_UNDER_45', 'OVER_UNDER_55', 'OVER_UNDER_65', 'OVER_UNDER_75', 'OVER_UNDER_85',
             'BOTH_TEAMS_TO_SCORE', 'CORRECT_SCORE', 'HALF_TIME', 'HALF_TIME_FULL_TIME',
             'DRAW_NO_BET', 'HALF_TIME_SCORE',
@@ -903,6 +960,8 @@ class ListenBetfairOdds extends Command
             unset($databaseRows, $databaseRow, $payload);
         }
 
+        $this->recordProcessingPhase('database_market_read_ms', $startedAt);
+        $startedAt = microtime(true);
         foreach ($events as $eventId => $event) {
             $matchKey = $matchKeys[(string) $eventId] ?? null;
             if (
@@ -1084,12 +1143,17 @@ class ListenBetfairOdds extends Command
         }
 
         unset($databaseMarkets, $previousMarkets, $storedMarkets, $previousRunner, $runner, $updatedMarkets, $marketLiquidity, $snapshots);
+        $this->recordProcessingPhase('quote_merge_ms', $startedAt);
         if ($updated) {
+            $startedAt = microtime(true);
             app(FootballSyncController::class)->persistOddsSnapshots($changedMatches);
+            $this->recordProcessingPhase('database_write_ms', $startedAt);
+            $startedAt = microtime(true);
             $cacheChanges = array_diff_key($changedMatches, $databaseOnly);
             if ($cacheChanges !== []) {
                 storeInRedis('Football:matches', $cacheChanges, 30, false, $existingMatches, replace: $index !== null, fixtureSnapshot: $index);
             }
+            $this->recordProcessingPhase('redis_write_ms', $startedAt);
             unset($changedMatches);
         }
 

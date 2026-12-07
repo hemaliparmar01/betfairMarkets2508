@@ -1,0 +1,11 @@
+[Unit]
+Description=Maintain BF Markets storage and resource headroom every minute
+
+[Timer]
+OnBootSec=60
+OnUnitInactiveSec=30
+RandomizedDelaySec=5
+Unit=bfmarkets-maintenance.service
+
+[Install]
+WantedBy=timers.target

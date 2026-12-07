@@ -8,13 +8,13 @@ use App\Services\BetfairOddsInbox;
 use App\Services\BetfairPendingOdds;
 use DateTimeInterface;
 use Illuminate\Contracts\Cache\Repository;
-use Illuminate\Contracts\Queue\ShouldBeUniqueUntilProcessing;
+use Illuminate\Contracts\Queue\ShouldBeUnique;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
 
-class DrainBetfairOdds implements ShouldBeUniqueUntilProcessing, ShouldQueue
+class DrainBetfairOdds implements ShouldBeUnique, ShouldQueue
 {
     use Queueable;
 
@@ -22,7 +22,7 @@ class DrainBetfairOdds implements ShouldBeUniqueUntilProcessing, ShouldQueue
 
     public int $timeout = 60;
 
-    public int $uniqueFor = 120;
+    public int $uniqueFor = 3600;
 
     public function __construct(public string $sport)
     {
@@ -44,23 +44,47 @@ class DrainBetfairOdds implements ShouldBeUniqueUntilProcessing, ShouldQueue
     {
         $lock = Cache::store('redis')->lock('Betfair:drain:'.$this->sport, 75);
         if (! $lock->get()) {
-            $this->release(2);
-
             return;
         }
+        $owner = $this->job?->uuid();
+        $ownerKey = 'Betfair:drain-chain:'.$this->sport;
         try {
+            if ($owner !== null) {
+                Cache::store('redis')->add($ownerKey, $owner, 75);
+                if (Cache::store('redis')->get($ownerKey) !== $owner) {
+                    return;
+                }
+                Cache::store('redis')->put($ownerKey, $owner, 75);
+            }
             $inbox = app(BetfairOddsInbox::class);
             if (! $pending->handoff($this->sport, $inbox)) {
                 $this->release(1);
 
                 return;
             }
-            $record = $inbox->next($this->sport);
-            if ($record === null) {
+            $readStartedAt = microtime(true);
+            $records = $inbox->nextBatch($this->sport, limit: 100, distinctSequences: true, includePartialEvents: true);
+            $batchReadMs = round((microtime(true) - $readStartedAt) * 1000, 1);
+            if ($records === []) {
+                if ($pending->hasLegacy($this->sport) || $inbox->hasPending($this->sport)) {
+                    $this->release(0);
+                }
+
                 return;
             }
-            $processor = new ProcessBetfairOdds($this->sport, $record['feed'], [$record['id'] => $record['event']],
-                $record['sequence'], $record['latest_received_at'], $record['advance_cursor']);
+            $first = $records[0];
+            $events = [];
+            $sequences = [];
+            $cursorAdvances = [];
+            foreach ($records as $record) {
+                $events[$record['id']] = $record['event'];
+                $sequences[$record['id']] = $record['sequence'];
+                $cursorAdvances[$record['id']] = $record['advance_cursor'];
+            }
+            $processor = new ProcessBetfairOdds($this->sport, $first['feed'], $events,
+                $first['sequence'], min(array_column($records, 'latest_received_at')), $first['advance_cursor'], $sequences, $cursorAdvances);
+            $processor->batchReadMs = $batchReadMs;
+            $processor->batchPayloadBytes = $first['batch_bytes'] ?? 0;
             try {
                 $processor->handle($listener);
             } catch (BetfairCacheBusy) {
@@ -76,11 +100,16 @@ class DrainBetfairOdds implements ShouldBeUniqueUntilProcessing, ShouldQueue
 
                 return;
             }
-            $inbox->acknowledge($this->sport, $record['receipt']);
-            if ($pending->status($this->sport)['pending_events'] > 0) {
+            foreach ($records as $record) {
+                $inbox->acknowledge($this->sport, $record['receipt']);
+            }
+            if ($pending->hasLegacy($this->sport) || $inbox->hasPending($this->sport)) {
                 $this->release(0);
             }
         } finally {
+            if ($owner !== null && ! $this->job->isReleased() && Cache::store('redis')->get($ownerKey) === $owner) {
+                Cache::store('redis')->forget($ownerKey);
+            }
             $lock->release();
         }
     }

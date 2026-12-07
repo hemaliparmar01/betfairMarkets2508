@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Http\Controllers\Users\Tennis\TennisSyncController;
 use App\Models\PredictionVote;
 use App\Services\AlertService;
+use App\Services\BetfairFootballTotals;
 use App\Services\FootballFixtureNames;
 use App\Services\MatchBackup;
 use App\Services\PinnacleArchive;
@@ -598,7 +599,7 @@ class FootballController extends Controller
                             $marketKey = $resolutionKey.'|'.$marketType;
                             $marketSnapshots[$marketKey] ??= DB::table($sportTable.'_markets')
                                 ->whereIn($sportTable.'_match_unique_key', array_unique($matchedFixture['fixture_keys'] ?? [$matchedFixture['unique_key']]))
-                                ->where('market_type', $marketType)
+                                ->whereIn('market_type', $sport === 'soccer' && str_starts_with($marketType, 'OVER_UNDER_') ? [$marketType, 'ALT_TOTAL_GOALS'] : [$marketType])
                                 ->orderByDesc('updated_at')->orderByDesc('id')
                                 ->get(['market_id', 'payload'])->groupBy('market_id')
                                 ->map(function ($rows) use ($matchedFixture, $capture, $currentPinnacleQuote): array {
@@ -616,7 +617,8 @@ class FootballController extends Controller
                         }
                         foreach ($markets ?? [] as $marketRunners) {
                             $first = $marketRunners[array_key_first($marketRunners)] ?? [];
-                            if (($first['marketType'] ?? null) !== $marketType) {
+                            if (($first['marketType'] ?? null) !== $marketType
+                                && ! ($sport === 'soccer' && str_starts_with($marketType, 'OVER_UNDER_') && ($first['marketType'] ?? '') === 'ALT_TOTAL_GOALS')) {
                                 continue;
                             }
                             $marketLabel = (string) ($first['name'] ?? '');
@@ -630,6 +632,9 @@ class FootballController extends Controller
                                 }
                             }
                             foreach ($marketRunners as $runner) {
+                                if ($sport === 'soccer' && str_starts_with($marketType, 'OVER_UNDER_') && ! BetfairFootballTotals::matches($runner, $marketType)) {
+                                    continue;
+                                }
                                 if ($isHandicap) {
                                     $expected = match ($runnerName((string) ($runner['runner'] ?? ''))) {
                                         $homeName => $homeHandicap,
@@ -662,6 +667,7 @@ class FootballController extends Controller
                     };
                 };
                 $matchingRunners = array_values(array_filter($runners, static fn (array $runner): bool => $matchesOutcome($runner, $outcome) || (str_starts_with($outcome, 'over ') && $matchesOutcome($runner, 'over')) || (str_starts_with($outcome, 'under ') && $matchesOutcome($runner, 'under'))));
+                $matchingRunners = BetfairFootballTotals::preferDedicated($matchingRunners, $marketType ?? '');
                 $selectedRunner = count($matchingRunners) === 1 ? $matchingRunners[0] : null;
                 if ($capture && ! $currentPinnacleQuote) {
                     $at = (int) ($alert['alerted'] ?? 0);
@@ -734,6 +740,7 @@ class FootballController extends Controller
                     $impliedTotal = array_sum(array_map(static fn (mixed $price): float => 1 / (float) $price, $pinnaclePrices));
                     foreach ($pinnaclePrices as $side => $pinnaclePrice) {
                         $sideRunners = array_values(array_filter($runners, static fn (array $runner): bool => $matchesOutcome($runner, $side)));
+                        $sideRunners = BetfairFootballTotals::preferDedicated($sideRunners, $marketType ?? '');
                         $runner = count($sideRunners) === 1 ? $sideRunners[0] : null;
                         $alert['full_market'][] = ['outcome' => ucfirst($side), 'to_price' => (float) $pinnaclePrice, 'nvp' => strtolower($side) === $outcome ? ($alert['nvp'] ?? null) : (count($pinnaclePrices) > 1 && (float) ($alert['nvp'] ?? 0) > 0 ? (float) $pinnaclePrice * $impliedTotal : null), 'bf_back' => in_array($runner['market_status'] ?? 'OPEN', ['SUSPENDED', 'CLOSED'], true) ? null : ($runner['currentBackOdds'] ?? $runner['backOdds'] ?? null)];
                     }

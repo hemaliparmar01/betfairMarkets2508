@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use Amp\Websocket\Client\WebsocketConnection;
 use Amp\Websocket\WebsocketTimestamp;
 use App\Console\Commands\ListenBetfairOdds;
+use App\Services\BetfairFeedSession;
 use App\Services\MarketActivityLiquidity;
 use App\Services\MarketActivityStream;
 use Illuminate\Contracts\Cache\Repository;
@@ -196,6 +197,45 @@ class MarketActivityLiquidityTest extends TestCase
         $summary = MarketActivityLiquidity::summaries(['markets' => ['win' => [$runner]]])['win'];
         $health = [];
         $this->assertSame($expected, MarketActivityLiquidity::visibleSummary($summary, $health, $now));
+    }
+
+    #[TestWith([1796471899.712878, 1796471899.7129, true])]
+    #[TestWith([1796471899.712878, 1796471900.7129, false])]
+    #[TestWith([1796471899.712878, 1796471899.7139, false])]
+    #[TestWith([null, null, false])]
+    #[TestWith([0, 0, false])]
+    #[TestWith(['invalid', 10, false])]
+    public function test_session_comparison_accepts_json_rounding_but_rejects_other_or_missing_sessions(mixed $first, mixed $second, bool $expected): void
+    {
+        $this->assertSame($expected, BetfairFeedSession::matches($first, $second));
+    }
+
+    public function test_current_websocket_book_stays_fresh_after_lower_precision_json_round_trip(): void
+    {
+        config(['cache.stores.redis.driver' => 'array']);
+        Cache::purge('redis');
+        $now = microtime(true);
+        $session = 1796471899.712878;
+        Cache::store('redis')->put('Betfair:racing:connection', ['state' => 'connected', 'at' => $now, 'session' => $session]);
+        Cache::store('redis')->put('Betfair:racing:feed:prematch', ['state' => 'live', 'at' => $now]);
+        $quote = ['marketId' => 'win', 'runnerId' => '1', 'backOdds' => 1.8, 'layOdds' => 1.82, 'backSize' => 100, 'laySize' => 600];
+        $previous = updateOddsMonitoring($quote + ['liquidity_session' => $session, 'liquidity_feed' => 'prematch'], [], $now - 600);
+        $precision = ini_get('serialize_precision');
+        try {
+            ini_set('serialize_precision', '14');
+            $previous = json_decode(json_encode($previous, JSON_THROW_ON_ERROR), true, flags: JSON_THROW_ON_ERROR);
+        } finally {
+            ini_set('serialize_precision', $precision);
+        }
+        $this->assertNotSame($session, $previous['liquidity_session']);
+        $summary = MarketActivityLiquidity::summaries(['result_status' => 'Prematch', 'markets' => ['win' => [$previous]]])['win'];
+        $health = [];
+        $this->assertTrue(MarketActivityLiquidity::visibleSummary($summary, $health));
+        $rest = updateOddsMonitoring($quote, $previous, $now, continuity: ['state' => 'live', 'session' => $session, 'feed' => 'prematch', 'same_members' => true]);
+        $this->assertArrayHasKey('liquidity_session', $rest);
+        Cache::store('redis')->put('Betfair:racing:connection', ['state' => 'connected', 'at' => $now, 'session' => $session + 1]);
+        $health = [];
+        $this->assertFalse(MarketActivityLiquidity::visibleSummary($summary, $health));
     }
 
     public function test_unchanged_rest_quote_keeps_confirmed_current_websocket_continuity_after_75_seconds(): void

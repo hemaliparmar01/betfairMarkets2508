@@ -19,7 +19,7 @@ use Throwable;
 
 class ManageBetfairPendingOdds extends Command
 {
-    protected $signature = 'betfair:pending {--sport= : Sport name, e.g. football} {--wake : Schedule a small drain job} {--fresh-start : Discard old realtime sports jobs and pending odds; requires paused workers} {--compact-legacy : Convert old ready jobs into the pending buffer} {--apply : Perform legacy conversion} {--workers-paused : Confirm the producer and selected queue worker are stopped} {--limit=100 : Maximum old jobs to convert}';
+    protected $signature = 'betfair:pending {--sport= : Sport name, e.g. football} {--wake : Schedule a small drain job} {--fresh-start : Discard old realtime sports jobs and pending odds; requires paused workers} {--quarantine-inbox : Move old inboxes aside atomically during fresh start for background cleanup} {--compact-legacy : Convert old ready jobs into the pending buffer} {--apply : Perform legacy conversion} {--workers-paused : Confirm the producer and selected queue worker are stopped} {--limit=100 : Maximum old jobs to convert}';
 
     protected $description = 'Inspect bounded Betfair pending buffers, wake consumers, or safely compact legacy ready jobs';
 
@@ -28,6 +28,11 @@ class ManageBetfairPendingOdds extends Command
         $sport = $this->option('sport');
         if ($sport !== null && ! in_array($sport, MarketActivityStream::SPORTS, true)) {
             $this->error('Unsupported sport.');
+
+            return self::FAILURE;
+        }
+        if ($this->option('quarantine-inbox') && ! $this->option('fresh-start')) {
+            $this->error('--quarantine-inbox requires --fresh-start.');
 
             return self::FAILURE;
         }
@@ -87,7 +92,11 @@ class ManageBetfairPendingOdds extends Command
         }
         $locks = new UniqueLock(Cache::store('redis'));
         foreach (MarketActivityStream::SPORTS as $sport) {
-            $pending->discard($sport);
+            $pending->discard($sport, (bool) $this->option('quarantine-inbox'));
+            Cache::store('redis')->forget('Betfair:drain-chain:'.$sport);
+            Cache::store('redis')->lock('Betfair:drain:'.$sport, 75)->forceRelease();
+            Cache::store('redis')->lock('Betfair:processor:'.$sport, 75)->forceRelease();
+            Cache::store('redis')->forget('Betfair:processing:'.$sport);
             $locks->release(new DrainBetfairOdds($sport));
         }
         Redis::del('HorseRacing:broadcast:pending', 'HorseRacing:persistence:pending');

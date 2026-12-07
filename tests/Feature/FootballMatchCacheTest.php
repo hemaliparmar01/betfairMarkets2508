@@ -3,7 +3,9 @@
 namespace Tests\Feature;
 
 use Amp\Websocket\Client\WebsocketConnection;
+use App\Console\Commands\ListenBetfairOdds;
 use App\Console\Commands\ListenSportsApiPro;
+use App\Http\Controllers\Users\Football\FootballSyncController;
 use App\Services\FootballMatchCache;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Bus;
@@ -48,6 +50,90 @@ class FootballMatchCacheTest extends TestCase
             'tournament' => 'Serie A', 'tournament_country' => 'Italy',
             'result_status' => 'Prematch', 'minutes_status' => 'Prematch',
             'home_score' => 0, 'away_score' => 0, 'markets' => []];
+    }
+
+    public function test_odds_batches_read_one_unsorted_catalog_without_skipping_any_matches(): void
+    {
+        $matches = [];
+        $events = [];
+        foreach (range(1, 60) as $id) {
+            $matches['match-'.$id] = $this->fixture($id) + ['betfair_match_id' => (string) $id];
+            $events[$id] = ['sport' => 'soccer', 'markets' => []];
+        }
+        $cache = \Mockery::mock(FootballMatchCache::class)->makePartial();
+        $cache->shouldReceive('active')->andReturnTrue();
+        $cache->shouldReceive('index')->once()->with(false)->andReturn(['matches' => $matches]);
+        $readKeys = [];
+        $cache->shouldReceive('read')->times(3)->andReturnUsing(function ($ids, $keys, $snapshot) use ($matches, &$readKeys): array {
+            $this->assertSame($matches, $snapshot['matches']);
+            $this->assertLessThanOrEqual(25, count($keys));
+            array_push($readKeys, ...$keys);
+
+            return array_intersect_key($matches, array_flip($keys));
+        });
+        $this->app->instance(FootballMatchCache::class, $cache);
+        $listener = app(ListenBetfairOdds::class);
+
+        $changed = (new \ReflectionMethod($listener, 'updateFootballCache'))->invoke($listener, $events, false);
+
+        $this->assertFalse($changed);
+        $this->assertSame(array_keys($matches), $readKeys);
+        $this->assertArrayHasKey('fixture_index_ms', $listener->processingPhases());
+    }
+
+    public function test_multi_batch_odds_updates_keep_every_cache_and_persistence_snapshot(): void
+    {
+        $cache = $this->migrate();
+        $matches = [];
+        $events = [];
+        foreach (range(1, 26) as $id) {
+            $matches['match-'.$id] = $this->fixture($id) + ['betfair_match_id' => (string) $id];
+            $events[$id] = ['sport' => 'soccer', 'markets' => [[
+                'marketId' => 'market-'.$id, 'marketType' => 'MATCH_ODDS', 'runnerId' => 'home-'.$id,
+                'runner' => 'Home '.$id, 'backOdds' => 2.4, 'layOdds' => 2.5, 'backSize' => 100, 'laySize' => 200,
+            ]]];
+        }
+        $cache->store($matches, 30, false);
+        $persisted = [];
+        $controller = \Mockery::mock(FootballSyncController::class)->makePartial();
+        $controller->shouldReceive('persistOddsSnapshots')->twice()->andReturnUsing(function (array $batch) use (&$persisted): void {
+            $persisted += $batch;
+        });
+        $this->app->instance(FootballSyncController::class, $controller);
+        $listener = app(ListenBetfairOdds::class);
+
+        $changed = (new \ReflectionMethod($listener, 'updateFootballCache'))->invoke($listener, $events, false);
+
+        $this->assertTrue($changed);
+        $this->assertSame(array_keys($matches), array_keys($persisted));
+        $stored = $cache->read(matchKeys: array_keys($matches));
+        foreach ($matches as $key => $match) {
+            $this->assertSame(json_encode($persisted[$key]['markets']), json_encode($stored[$key]['markets']));
+            $runner = reset($stored[$key]['markets']);
+            $this->assertSame(2.4, reset($runner)['currentBackOdds']);
+        }
+        foreach (['fixture_index_ms', 'record_read_ms', 'quote_merge_ms', 'database_write_ms', 'redis_write_ms'] as $phase) {
+            $this->assertArrayHasKey($phase, $listener->processingPhases());
+        }
+    }
+
+    public function test_alternative_total_rows_are_kept_by_websocket_ingestion_and_persisted_with_their_original_identity(): void
+    {
+        $cache = $this->migrate();
+        $match = $this->fixture(123) + ['betfair_match_id' => '900'];
+        $cache->store(['match-123' => $match], 30, false);
+        $rows = [];
+        foreach (['Over', 'Under'] as $side) {
+            $rows[] = ['marketId' => 'alt-market', 'marketType' => 'ALT_TOTAL_GOALS', 'runnerId' => $side,
+                'runner' => $side.' 3.5 Goals', 'handicap' => 0, 'backOdds' => 2.9, 'layOdds' => 3.0, 'backSize' => 100, 'laySize' => 200];
+        }
+        $listener = app(ListenBetfairOdds::class);
+        $remaining = $listener->processQueuedChanges('prematch', ['900' => ['sport' => 'soccer', 'markets' => $rows]]);
+        $this->assertSame([], $remaining);
+        $stored = $cache->read(matchKeys: ['match-123'])['match-123'];
+        $this->assertCount(2, $stored['markets']['alt-market_ALT_TOTAL_GOALS']);
+        $this->assertDatabaseCount('football_markets', 2);
+        $this->assertDatabaseHas('football_markets', ['market_type' => 'ALT_TOTAL_GOALS', 'runner' => 'Over 3.5 Goals', 'current_back_odds' => 2.9]);
     }
 
     private function migrate(): FootballMatchCache

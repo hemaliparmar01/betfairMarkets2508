@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use App\Console\Commands\ListenBetfairOdds;
 use App\Jobs\DrainBetfairOdds;
+use App\Jobs\ProcessBetfairOdds;
 use App\Services\BetfairOddsInbox;
 use App\Services\BetfairPendingOdds;
 use Illuminate\Support\Facades\Bus;
@@ -13,6 +14,7 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Redis;
 use ReflectionMethod;
 use ReflectionProperty;
+use Revolt\EventLoop;
 use Tests\TestCase;
 
 class BetfairOddsInboxTest extends TestCase
@@ -54,6 +56,339 @@ class BetfairOddsInboxTest extends TestCase
         Redis::purge();
         Redis::purge('cache');
         Cache::purge('redis');
+    }
+
+    public function test_a_warm_index_observes_new_deliveries_and_preserves_each_events_sequence(): void
+    {
+        $inbox = new BetfairOddsInbox;
+        $inbox->append('football', 'prematch', 'one', $this->event(2.4), 10, 1000);
+        $this->assertSame(10, $inbox->next('football')['sequence']);
+        $inbox->append('football', 'prematch', 'one', $this->event(2.5), 9, 999);
+        $first = (new BetfairOddsInbox)->next('football');
+        $this->assertSame(9, $first['sequence']);
+        $inbox->acknowledge('football', $first['receipt']);
+        $next = (new BetfairOddsInbox)->next('football');
+        $this->assertSame(10, $next['sequence']);
+        $this->assertSame(2.4, $next['event']['markets'][0]['backOdds']);
+    }
+
+    public function test_journal_rotation_rebuilds_the_index_without_losing_unprocessed_deliveries(): void
+    {
+        $inbox = new BetfairOddsInbox;
+        $inbox->append('football', 'prematch', 'one', $this->event(), 1, 1000);
+        $this->assertSame(1, $inbox->next('football')['sequence']);
+        file_put_contents($this->root.'/football/.ready-journal', str_repeat('x', 8388608));
+        $inbox->append('football', 'prematch', 'one', $this->event(2.3), 2, 1001);
+        $first = (new BetfairOddsInbox)->next('football');
+        $this->assertSame(1, $first['sequence']);
+        $inbox->acknowledge('football', $first['receipt']);
+        $second = $inbox->next('football');
+        $this->assertSame(2, $second['sequence']);
+        $inbox->acknowledge('football', $second['receipt']);
+        $this->assertNull($inbox->next('football'));
+    }
+
+    public function test_existing_deliveries_and_a_lost_journal_recover_from_the_durable_directories(): void
+    {
+        $inbox = new BetfairOddsInbox;
+        $inbox->append('football', 'prematch', 'one', $this->event(), 1, 1000);
+        unlink($this->root.'/football/.ready-journal');
+        $first = $inbox->next('football');
+        $this->assertSame(1, $first['sequence']);
+        $inbox->append('football', 'prematch', 'two', $this->event(2.3), 2, 1001);
+        unlink($this->root.'/football/.ready-journal');
+        $inbox->acknowledge('football', $first['receipt']);
+        $this->assertSame('two', (new BetfairOddsInbox)->next('football')['id']);
+    }
+
+    public function test_drain_dispatch_remains_unique_while_the_job_is_processing(): void
+    {
+        $this->useRedis();
+        $queue = app('queue')->connection('sports-realtime');
+        $pending = $this->mock(BetfairPendingOdds::class);
+        $pending->shouldReceive('hasLegacy')->andReturnFalse();
+        $pending->shouldReceive('handoff')->once()->andReturnUsing(function () use ($queue): bool {
+            DrainBetfairOdds::dispatch('football');
+            $this->assertSame(0, $queue->pendingSize('realtime-football'));
+
+            return true;
+        });
+        DrainBetfairOdds::dispatch('football');
+        $this->assertSame(1, $queue->pendingSize('realtime-football'));
+        $job = $queue->pop('realtime-football');
+        $job->fire();
+        $this->assertSame(0, $queue->reservedSize('realtime-football'));
+        DrainBetfairOdds::dispatch('football');
+        $this->assertSame(1, $queue->pendingSize('realtime-football'));
+    }
+
+    public function test_a_duplicate_drain_signal_does_not_retry_while_another_drain_owns_the_sport(): void
+    {
+        $this->useRedis();
+        $lock = Cache::store('redis')->lock('Betfair:drain:football', 75);
+        $this->assertTrue($lock->get());
+        $queue = app('queue')->connection('sports-realtime');
+        $queue->push(new DrainBetfairOdds('football'), '', 'realtime-football');
+        try {
+            $queue->pop('realtime-football')->fire();
+            $this->assertSame(0, $queue->pendingSize('realtime-football'));
+            $this->assertSame(0, $queue->delayedSize('realtime-football'));
+            $this->assertSame(0, $queue->reservedSize('realtime-football'));
+        } finally {
+            $lock->release();
+        }
+    }
+
+    public function test_queued_duplicate_signals_finish_while_one_drain_chain_keeps_the_pending_work(): void
+    {
+        $this->useRedis();
+        $queue = app('queue')->connection('sports-realtime');
+        $pending = $this->mock(BetfairPendingOdds::class);
+        $pending->shouldReceive('hasLegacy')->andReturnFalse();
+        $pending->shouldReceive('handoff')->twice()->andReturn(false, true);
+        for ($i = 0; $i < 3; $i++) {
+            $queue->push(new DrainBetfairOdds('football'), '', 'realtime-football');
+        }
+        $queue->pop('realtime-football')->fire();
+        $queue->pop('realtime-football')->fire();
+        $queue->pop('realtime-football')->fire();
+        $this->assertSame(0, $queue->pendingSize('realtime-football'));
+        $this->assertSame(1, $queue->delayedSize('realtime-football'));
+        $this->assertSame(0, $queue->reservedSize('realtime-football'));
+        $redis = $queue->getConnection();
+        $key = $queue->getQueue('realtime-football').':delayed';
+        $payload = $redis->zrange($key, 0, 0)[0];
+        $redis->zadd($key, 0, $payload);
+        $queue->pop('realtime-football')->fire();
+        $this->assertSame(0, $queue->delayedSize('realtime-football'));
+        $this->assertNull(Cache::store('redis')->get('Betfair:drain-chain:football'));
+    }
+
+    public function test_batching_only_groups_distinct_events_from_the_same_source_sequence(): void
+    {
+        $inbox = new BetfairOddsInbox;
+        foreach (['one', 'two', 'three'] as $id) {
+            $inbox->append('football', 'prematch', $id, $this->event(), 10, 1000);
+        }
+        $inbox->append('football', 'prematch', 'later', $this->event(2.2), 11, 1001);
+        $batch = $inbox->nextBatch('football', 2);
+        $this->assertCount(2, $batch);
+        $this->assertSame([10, 10], array_column($batch, 'sequence'));
+        foreach ($batch as $record) {
+            $inbox->acknowledge('football', $record['receipt']);
+        }
+        $next = $inbox->nextBatch('football');
+        $this->assertCount(1, $next);
+        $this->assertSame(10, $next[0]['sequence']);
+        $this->assertNotContains($next[0]['id'], array_column($batch, 'id'));
+    }
+
+    public function test_distinct_sequence_batches_preserve_each_events_order_and_feed(): void
+    {
+        $inbox = new BetfairOddsInbox;
+        $inbox->append('football', 'prematch', 'one', $this->event(2.4), 10, 1000);
+        $inbox->append('football', 'prematch', 'two', $this->event(2.2), 20, 1001);
+        $inbox->append('football', 'prematch', 'one', $this->event(2.1), 30, 1002);
+        $inbox->append('football', 'live', 'other', $this->event(), 40, 1003);
+        $batch = $inbox->nextBatch('football', distinctSequences: true);
+        $this->assertSame(['one', 'two'], array_column($batch, 'id'));
+        $this->assertSame([10, 20], array_column($batch, 'sequence'));
+        foreach ($batch as $record) {
+            $inbox->acknowledge('football', $record['receipt']);
+        }
+        $next = $inbox->nextBatch('football', distinctSequences: true);
+        $this->assertCount(1, $next);
+        $this->assertSame('one', $next[0]['id']);
+        $this->assertSame(30, $next[0]['sequence']);
+        $this->assertSame(2.1, $next[0]['event']['markets'][0]['backOdds']);
+    }
+
+    public function test_distinct_sequence_drain_checkpoints_each_event_and_retries_only_busy_events(): void
+    {
+        $this->useRedis();
+        $inbox = new BetfairOddsInbox;
+        $inbox->append('football', 'prematch', 'one', $this->event(), 10, 1000);
+        $inbox->append('football', 'prematch', 'two', $this->event(2.2), 20, 1001);
+        Cache::store('redis')->put('Betfair:processed:football:prematch:two', 15, 86400);
+        $listener = $this->mock(ListenBetfairOdds::class);
+        $listener->shouldReceive('processingPhases')->andReturn([]);
+        $listener->shouldReceive('processQueuedChanges')->once()->withArgs(static fn (string $feed, array $events): bool => $feed === 'prematch' && array_keys($events) === ['one', 'two'])->andReturn(['two' => $this->event(2.2)]);
+        $listener->shouldReceive('processQueuedChanges')->once()->withArgs(static fn (string $feed, array $events): bool => $feed === 'prematch' && array_keys($events) === ['two'])->andReturn([]);
+        $pending = app(BetfairPendingOdds::class);
+        (new DrainBetfairOdds('football'))->handle($pending, $listener);
+        $this->assertSame(10, (int) Cache::store('redis')->get('Betfair:processed:football:prematch:one'));
+        $this->assertSame(15, (int) Cache::store('redis')->get('Betfair:processed:football:prematch:two'));
+        $this->assertSame(2, $inbox->status('football')['pending_events']);
+        (new DrainBetfairOdds('football'))->handle($pending, $listener);
+        $this->assertSame(20, (int) Cache::store('redis')->get('Betfair:processed:football:prematch:two'));
+        $this->assertSame(0, $inbox->status('football')['pending_events']);
+    }
+
+    public function test_two_hundred_fifty_distinct_source_updates_are_written_in_three_bounded_batches(): void
+    {
+        $this->useRedis();
+        $inbox = new BetfairOddsInbox;
+        foreach (range(1, 250) as $sequence) {
+            $inbox->append('football', 'prematch', 'event-'.$sequence, $this->event(), $sequence, 1000 + $sequence);
+        }
+        $listener = $this->mock(ListenBetfairOdds::class);
+        $listener->shouldReceive('processingPhases')->andReturn([]);
+        $listener->shouldReceive('processQueuedChanges')->times(3)->withArgs(static fn (string $feed, array $events): bool => $feed === 'prematch' && count($events) <= 100)->andReturn([]);
+        $pending = app(BetfairPendingOdds::class);
+        (new DrainBetfairOdds('football'))->handle($pending, $listener);
+        $this->assertSame(150, $inbox->status('football')['pending_events']);
+        (new DrainBetfairOdds('football'))->handle($pending, $listener);
+        $this->assertSame(50, $inbox->status('football')['pending_events']);
+        (new DrainBetfairOdds('football'))->handle($pending, $listener);
+        $this->assertSame(0, $inbox->status('football')['pending_events']);
+        foreach (range(1, 250) as $sequence) {
+            $this->assertSame($sequence, (int) Cache::store('redis')->get('Betfair:processed:football:prematch:event-'.$sequence));
+        }
+    }
+
+    public function test_distinct_sequence_processor_skips_only_events_whose_own_cursor_has_advanced(): void
+    {
+        $this->useRedis();
+        Cache::store('redis')->put('Betfair:processed:football:prematch:one', 15, 86400);
+        Cache::store('redis')->put('Betfair:processed:football:prematch:two', 15, 86400);
+        $listener = $this->mock(ListenBetfairOdds::class);
+        $listener->shouldReceive('processingPhases')->andReturn([]);
+        $listener->shouldReceive('processQueuedChanges')->once()->withArgs(static fn (string $feed, array $events): bool => $feed === 'prematch' && array_keys($events) === ['two'])->andReturn([]);
+        $processor = new ProcessBetfairOdds('football', 'prematch', ['one' => $this->event(), 'two' => $this->event(2.2)], 10, 1000, true, ['one' => 10, 'two' => 20]);
+        $processor->handle($listener);
+        $this->assertTrue($processor->completed);
+        $this->assertSame(15, (int) Cache::store('redis')->get('Betfair:processed:football:prematch:one'));
+        $this->assertSame(20, (int) Cache::store('redis')->get('Betfair:processed:football:prematch:two'));
+    }
+
+    public function test_other_feed_payloads_are_not_prepared_while_packing_a_batch(): void
+    {
+        $inbox = new BetfairOddsInbox;
+        $inbox->append('football', 'prematch', 'one', $this->event(), 1, 1000);
+        $inbox->append('football', 'live', 'two', $this->event(), 2, 1000);
+        $inbox->append('football', 'prematch', 'three', $this->event(), 3, 1000);
+        $other = $this->root.'/football/'.sprintf('%020d', 2).'-'.hash('sha256', 'live|two');
+        $payload = file_get_contents($other.'/record.gz');
+        file_put_contents($other.'/record.gz', 'not a compressed payload');
+
+        $batch = $inbox->nextBatch('football', distinctSequences: true);
+
+        $this->assertSame(['one', 'three'], array_column($batch, 'id'));
+        $this->assertDirectoryDoesNotExist($other.'/parts');
+        $this->assertDirectoryDoesNotExist($other.'/preparing');
+        foreach ($batch as $record) {
+            $inbox->acknowledge('football', $record['receipt']);
+        }
+        file_put_contents($other.'/record.gz', $payload);
+        $this->assertSame('two', $inbox->next('football')['id']);
+    }
+
+    public function test_legacy_metadata_without_feed_still_processes_normally(): void
+    {
+        $inbox = new BetfairOddsInbox;
+        $inbox->append('football', 'prematch', 'one', $this->event(), 1, 1000);
+        $path = $this->root.'/football/'.sprintf('%020d', 1).'-'.hash('sha256', 'prematch|one').'/meta.json';
+        $meta = json_decode(file_get_contents($path), true);
+        unset($meta['feed']);
+        file_put_contents($path, json_encode($meta));
+        $this->assertSame('one', $inbox->nextBatch('football', distinctSequences: true)[0]['id']);
+    }
+
+    public function test_interleaved_live_and_prematch_heads_are_packed_without_mixing_feeds_or_dropping_deliveries(): void
+    {
+        $inbox = new BetfairOddsInbox;
+        foreach (range(1, 3) as $sequence) {
+            $inbox->append('football', 'prematch', 'event-'.$sequence, $this->event(), $sequence * 2, 1000 + $sequence);
+            $inbox->append('football', 'live', 'event-'.$sequence, $this->event(2.2), $sequence * 2 + 1, 1000 + $sequence);
+        }
+        $first = $inbox->nextBatch('football', limit: 100, distinctSequences: true);
+        $this->assertSame(['prematch', 'prematch', 'prematch'], array_column($first, 'feed'));
+        $this->assertSame([2, 4, 6], array_column($first, 'sequence'));
+        foreach ($first as $record) {
+            $inbox->acknowledge('football', $record['receipt']);
+        }
+        $second = $inbox->nextBatch('football', limit: 100, distinctSequences: true);
+        $this->assertSame(['live', 'live', 'live'], array_column($second, 'feed'));
+        $this->assertSame([3, 5, 7], array_column($second, 'sequence'));
+        foreach ($second as $record) {
+            $inbox->acknowledge('football', $record['receipt']);
+        }
+        $this->assertSame(0, $inbox->status('football')['pending_events']);
+    }
+
+    public function test_partial_history_and_complete_deliveries_share_a_batch_without_advancing_partial_cursors_early(): void
+    {
+        $this->useRedis();
+        $inbox = new BetfairOddsInbox;
+        $event = $this->event();
+        $event['_odds_updates'] = ['m r 0' => array_map(static fn (int $i): array => ['backOdds' => 3 - $i / 10, 'observed_at' => 1000 + $i], range(0, 6))];
+        $inbox->append('football', 'prematch', 'one', $event, 10, 1000);
+        $inbox->append('football', 'prematch', 'two', $this->event(2.2), 20, 1001);
+        $listener = $this->mock(ListenBetfairOdds::class);
+        $listener->shouldReceive('processingPhases')->andReturn([]);
+        $listener->shouldReceive('processQueuedChanges')->once()->withArgs(static fn (string $feed, array $events): bool => $feed === 'prematch' && array_keys($events) === ['one', 'two'])->andReturn(['one' => $event]);
+        $observed = [];
+        $listener->shouldReceive('processQueuedChanges')->times(4)->withArgs(static fn (string $feed, array $events): bool => $feed === 'prematch' && array_keys($events) === ['one'])->andReturnUsing(function (string $feed, array $events) use (&$observed): array {
+            array_push($observed, ...array_column($events['one']['_odds_updates']['m r 0'], 'backOdds'));
+
+            return [];
+        });
+        $pending = app(BetfairPendingOdds::class);
+        (new DrainBetfairOdds('football'))->handle($pending, $listener);
+        $this->assertNull(Cache::store('redis')->get('Betfair:processed:football:prematch:one'));
+        $this->assertSame(20, (int) Cache::store('redis')->get('Betfair:processed:football:prematch:two'));
+        $this->assertSame(2, $inbox->status('football')['pending_events']);
+        foreach (range(1, 4) as $chunk) {
+            (new DrainBetfairOdds('football'))->handle($pending, $listener);
+            if ($chunk < 4) {
+                $this->assertNull(Cache::store('redis')->get('Betfair:processed:football:prematch:one'));
+            }
+        }
+        $this->assertEquals([3, 2.9, 2.8, 2.7, 2.6, 2.5, 2.4], $observed);
+        $this->assertSame(10, (int) Cache::store('redis')->get('Betfair:processed:football:prematch:one'));
+        $this->assertSame(20, (int) Cache::store('redis')->get('Betfair:processed:football:prematch:two'));
+        $this->assertSame(0, $inbox->status('football')['pending_events']);
+    }
+
+    public function test_partial_history_chunks_are_not_grouped_with_other_deliveries(): void
+    {
+        $inbox = new BetfairOddsInbox;
+        $event = $this->event();
+        $event['_odds_updates'] = ['m r 0' => array_map(static fn (int $i): array => ['backOdds' => 3 - $i / 10, 'observed_at' => 1000 + $i], range(0, 6))];
+        $inbox->append('football', 'prematch', 'one', $event, 10, 1000);
+        $inbox->append('football', 'prematch', 'two', $this->event(), 10, 1000);
+        $batch = $inbox->nextBatch('football');
+        $this->assertCount(1, $batch);
+        $this->assertFalse($batch[0]['advance_cursor']);
+        $inbox->acknowledge('football', $batch[0]['receipt']);
+        $next = $inbox->nextBatch('football');
+        $this->assertCount(1, $next);
+        $this->assertSame('two', $next[0]['id']);
+        $this->assertTrue($next[0]['advance_cursor']);
+    }
+
+    public function test_a_partially_busy_batch_retries_only_unprocessed_events_without_dropping_receipts(): void
+    {
+        $this->useRedis();
+        $inbox = new BetfairOddsInbox;
+        $inbox->append('football', 'prematch', 'one', $this->event(), 10, 1000);
+        $inbox->append('football', 'prematch', 'two', $this->event(2.2), 10, 1000);
+        $listener = $this->mock(ListenBetfairOdds::class);
+        $listener->shouldReceive('processingPhases')->andReturn([]);
+        $listener->shouldReceive('processQueuedChanges')->once()->withArgs(function (string $feed, array $events): bool {
+            return $feed === 'prematch' && array_keys($events) === ['one', 'two'];
+        })->andReturn(['two' => $this->event(2.2)]);
+        $listener->shouldReceive('processQueuedChanges')->once()->withArgs(function (string $feed, array $events): bool {
+            return $feed === 'prematch' && array_keys($events) === ['two'];
+        })->andReturn([]);
+        $pending = app(BetfairPendingOdds::class);
+        (new DrainBetfairOdds('football'))->handle($pending, $listener);
+        $this->assertSame(2, $inbox->status('football')['pending_events']);
+        $this->assertSame(10, (int) Cache::store('redis')->get('Betfair:processed:football:prematch:one'));
+        $this->assertNull(Cache::store('redis')->get('Betfair:processed:football:prematch:two'));
+        (new DrainBetfairOdds('football'))->handle($pending, $listener);
+        $this->assertSame(0, $inbox->status('football')['pending_events']);
+        $this->assertSame(10, (int) Cache::store('redis')->get('Betfair:processed:football:prematch:two'));
     }
 
     public function test_deliveries_survive_service_recreation_and_are_not_merged_in_the_receiver(): void
@@ -182,7 +517,94 @@ class BetfairOddsInboxTest extends TestCase
         $this->assertNotNull($inbox->next('horseracing'));
     }
 
-    public function test_watchdog_only_suggests_restarting_a_stalled_previously_connected_transport(): void
+    public function test_old_timer_completion_does_not_cancel_a_new_connections_timer(): void
+    {
+        $listener = new ListenBetfairOdds;
+        $cancel = new ReflectionMethod($listener, 'cancelFlushTimer');
+        $old = EventLoop::repeat(60, static function (): void {});
+        $active = $old;
+        $cancel->invokeArgs($listener, [&$active, $old]);
+        $this->assertNull($active);
+        $cancel->invokeArgs($listener, [&$active, $old]);
+        $this->assertNull($active);
+        $active = EventLoop::repeat(60, static function (): void {});
+        $new = $active;
+        try {
+            $cancel->invokeArgs($listener, [&$active, $old]);
+            $this->assertSame($new, $active);
+            $this->assertTrue(EventLoop::isEnabled($new));
+        } finally {
+            $cancel->invokeArgs($listener, [&$active]);
+        }
+        $this->assertNull($active);
+    }
+
+    public function test_flush_reads_the_latest_unwritten_event_after_incoming_updates_arrive_between_writes(): void
+    {
+        $this->useRedis();
+        Bus::fake([DrainBetfairOdds::class]);
+        $listener = new ListenBetfairOdds;
+        $method = new ReflectionMethod($listener, 'dispatchPendingChanges');
+        $buffer = new ReflectionMethod($listener, 'bufferOddsEvent');
+        $old = $buffer->invoke($listener, [], $this->event(2.4), 1000.0);
+        $latest = $buffer->invoke($listener, $old, $this->event(2.2), 1001.0);
+        $pending = ['prematch' => ['one' => $old, 'two' => $old]];
+        $inbox = $this->mock(BetfairOddsInbox::class);
+        $inbox->shouldReceive('append')->once()->with('football', 'prematch', 'one', $old, 1, 1000.0)->andReturnUsing(function () use (&$pending, $latest): void {
+            $pending['prematch']['two'] = $latest;
+        });
+        $inbox->shouldReceive('append')->once()->with('football', 'prematch', 'two', $latest, 1, 1000.0)->andReturnNull();
+        $method->invokeArgs($listener, [&$pending]);
+        $this->assertSame([], $pending['prematch']);
+        $this->assertSame([2.4, 2.2], array_column($latest['_odds_updates']['m r 0'], 'backOdds'));
+        Bus::assertDispatched(DrainBetfairOdds::class);
+    }
+
+    public function test_reentrant_flush_keeps_new_updates_until_their_own_delivery_is_persisted(): void
+    {
+        $this->useRedis();
+        Bus::fake([DrainBetfairOdds::class]);
+        $listener = new ListenBetfairOdds;
+        $method = new ReflectionMethod($listener, 'dispatchPendingChanges');
+        $old = $this->event(2.4);
+        $new = $this->event(2.2);
+        $pending = ['prematch' => ['one' => $old]];
+        $inbox = $this->mock(BetfairOddsInbox::class);
+        $inbox->shouldReceive('append')->once()->with('football', 'prematch', 'one', $old, 1, \Mockery::type('float'))->andReturnUsing(function () use (&$pending, $new, $method, $listener): void {
+            $pending['prematch']['one'] = $new;
+            $method->invokeArgs($listener, [&$pending]);
+        });
+        $inbox->shouldReceive('append')->once()->with('football', 'prematch', 'one', $new, 2, \Mockery::type('float'))->andReturnNull();
+        $method->invokeArgs($listener, [&$pending]);
+        $this->assertSame($new, $pending['prematch']['one']);
+        $method->invokeArgs($listener, [&$pending]);
+        $this->assertSame([], $pending['prematch']);
+        Bus::assertDispatched(DrainBetfairOdds::class);
+    }
+
+    public function test_failed_delivery_releases_flush_guard_and_retains_pending_data_for_retry(): void
+    {
+        $this->useRedis();
+        Bus::fake([DrainBetfairOdds::class]);
+        $listener = new ListenBetfairOdds;
+        $method = new ReflectionMethod($listener, 'dispatchPendingChanges');
+        $pending = ['prematch' => ['one' => $this->event()]];
+        $inbox = $this->mock(BetfairOddsInbox::class);
+        $inbox->shouldReceive('append')->once()->andThrow(new \RuntimeException('temporary journal error'));
+        $inbox->shouldReceive('append')->once()->andReturnNull();
+        try {
+            $method->invokeArgs($listener, [&$pending]);
+            $this->fail('The caller must see the failed delivery.');
+        } catch (\RuntimeException $error) {
+            $this->assertSame('temporary journal error', $error->getMessage());
+        }
+        $this->assertSame($this->event(), $pending['prematch']['one']);
+        $method->invokeArgs($listener, [&$pending]);
+        $this->assertSame([], $pending['prematch']);
+        Bus::assertDispatched(DrainBetfairOdds::class);
+    }
+
+    public function test_watchdog_detects_stalled_connected_and_disconnected_transports_but_allows_reconnect_grace(): void
     {
         $this->useRedis();
         Cache::store('redis')->put('Betfair:racing:connection', ['state' => 'connected', 'at' => time() - 181]);
@@ -190,6 +612,10 @@ class BetfairOddsInboxTest extends TestCase
         Cache::store('redis')->put('Betfair:racing:connection', ['state' => 'connected', 'at' => time()]);
         $this->artisan('betfair:transport-health')->assertSuccessful();
         Cache::store('redis')->put('Betfair:racing:connection', ['state' => 'disconnected', 'at' => time() - 1000]);
+        $this->artisan('betfair:transport-health')->assertExitCode(1);
+        Cache::store('redis')->put('Betfair:racing:connection', ['state' => 'disconnected', 'at' => time()]);
+        $this->artisan('betfair:transport-health')->assertSuccessful();
+        Cache::store('redis')->put('Betfair:racing:connection', ['state' => 'waiting', 'at' => time() - 1000]);
         $this->artisan('betfair:transport-health')->assertSuccessful();
         $this->artisan('betfair:transport-health', ['--max-age' => 1])->assertExitCode(2);
     }

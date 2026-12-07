@@ -3,6 +3,7 @@
 use App\Http\Controllers\Users\Football\FootballController;
 use App\Http\Controllers\Users\Football\FootballSyncController;
 use App\Services\BasketballMatchCache;
+use App\Services\BetfairFeedSession;
 use App\Services\FootballMatchCache;
 use App\Services\MarketActivityLiquidity;
 use App\Services\MatchBackup;
@@ -185,7 +186,7 @@ if (! function_exists('updateOddsMonitoring')) {
             if (! array_key_exists('liquidity_session', $quote)) {
                 $sameBook = ($continuity['state'] ?? null) === 'live' && ($continuity['same_members'] ?? false)
                     && ! empty($previous['liquidity_session'])
-                    && (float) $previous['liquidity_session'] === (float) ($continuity['session'] ?? 0)
+                    && BetfairFeedSession::matches($previous['liquidity_session'], $continuity['session'] ?? null)
                     && ($previous['liquidity_feed'] ?? null) === ($continuity['feed'] ?? null)
                     && ($quote['market_status'] ?? 'OPEN') === ($previous['market_status'] ?? 'OPEN')
                     && array_all(['backOdds', 'layOdds', 'backSize', 'laySize'], static fn (string $field): bool => is_numeric($quote[$field] ?? null) && is_numeric($previous[$field] ?? null)
@@ -206,7 +207,7 @@ if (! function_exists('updateOddsMonitoring')) {
             if (! $validBook || ($runner['liquidity_book'] ?? null) !== ($previous['liquidity_book'] ?? null)
                 || ($runner['market_status'] ?? 'OPEN') !== ($previous['market_status'] ?? 'OPEN')
                 || in_array($runner['market_status'] ?? 'OPEN', ['SUSPENDED', 'CLOSED'], true)
-                || ((empty($runner['liquidity_session']) || ($runner['liquidity_session'] ?? null) !== ($previous['liquidity_session'] ?? null))
+                || ((empty($runner['liquidity_session']) || ! BetfairFeedSession::matches($runner['liquidity_session'] ?? null, $previous['liquidity_session'] ?? null))
                     && $now - (float) ($previous['liquidity_updated_at'] ?? 0) > 75)) {
                 $liquidityHistory = [];
             }
@@ -1079,7 +1080,8 @@ if (! function_exists('storeInRedis')) {
                         continue;
                     }
                     $previous = $existingData[$matchKey] ?? [];
-                    if (($previous['result_status'] ?? '') === 'Finished' && ($match['result_status'] ?? '') !== 'Finished') {
+                    if (($previous['result_status'] ?? '') === 'Finished' && ($match['result_status'] ?? '') !== 'Finished'
+                        && ! MatchBackup::canReopenRace($match, $previous, $sport)) {
                         $match = $previous;
                     }
                     $match = MatchBackup::merge($match, $previous, $sport);

@@ -212,7 +212,7 @@ class MarketActivityLiquidity
             $health = $feedHealth[$feed] ??= racingFeedHealth($feed);
 
             return ['stale' => $updated <= 0 || $health['state'] !== 'live'
-                || (float) $runner['liquidity_session'] !== (float) ($health['session'] ?? 0),
+                || ! BetfairFeedSession::matches($runner['liquidity_session'], $health['session'] ?? null),
                 'expires_at' => (float) ($health['checked_at'] ?? 0) + 75];
         }
 

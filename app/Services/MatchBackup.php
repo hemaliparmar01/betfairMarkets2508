@@ -33,6 +33,17 @@ class MatchBackup
         return null;
     }
 
+    /** @param array<string, mixed> $incoming
+     * @param  array<string, mixed>  $current
+     */
+    public static function canReopenRace(array $incoming, array $current, string $sport): bool
+    {
+        return $sport === 'horseracing' && ($incoming['result_status'] ?? '') === 'Prematch'
+            && ($incoming['market_status'] ?? '') === 'OPEN' && (int) ($incoming['timestamp'] ?? 0) > time()
+            && (float) ($incoming['_verified_open_snapshot_at'] ?? 0) >= microtime(true) - 30
+            && (float) ($incoming['_verified_open_snapshot_at'] ?? 0) > (float) ($current['_verified_open_snapshot_at'] ?? 0);
+    }
+
     public static function isHidden(array $match, string $sport, ?int $now = null): bool
     {
         $now ??= time();
