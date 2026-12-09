@@ -441,7 +441,9 @@ class AlertService
                 return (int) $placeholderId;
             }
         }
-        $hasTeams = preg_match('/(?:^|\n)\s*(?:⚽\s*)?(?:Match\s*:\s*)?([^\n:]+?)\s+(?:vs\.?|v\.?|—)\s+([^\n]+?)(?=\s+[|@]|\s+-\s+(?:Over|Under)|\n|$)/iu', $context, $teams);
+        $versusTeams = $this->versusSourceTeams($context);
+        $hasTeams = $versusTeams !== null;
+        $teams = $hasTeams ? [null, ...$versusTeams] : [];
         $fallback = fn (?string $home = null, ?string $away = null, ?string $competition = null): ?int => $this->unresolvedSource($message, $signal, [
             'goal' => $goal, 'settlement' => $settlement, 'home' => $home, 'away' => $away, 'competition' => $competition,
             'score' => $hasScore ? $score[1].' - '.$score[2] : null, 'minute' => $hasMinute ? $minute[1] : null,
@@ -666,6 +668,49 @@ class AlertService
         Log::info('Telegram source LTD processed.', ['message_id' => $message['message_id'], 'alert_id' => $id, 'signal' => $signal['label']]);
 
         return $id;
+    }
+
+    /** @return array{string, string}|null */
+    private function versusSourceTeams(string $text): ?array
+    {
+        $lines = array_values(array_filter(array_map('trim', preg_split('/\R/u', $text)), static fn (string $line): bool => $line !== ''));
+        $pairs = [];
+        foreach ($lines as $index => $line) {
+            if (preg_match('/^(?:vs\.?|v\.?)$/iu', $line) && isset($lines[$index - 1], $lines[$index + 1])) {
+                $line = $lines[$index - 1].' VS '.$lines[$index + 1];
+                $next = $index + 2;
+            } else {
+                $next = $index + 1;
+            }
+            if (! preg_match('/^(?:⚽\h*)?(?:Match\h*:\h*)?([^\r\n:]+?)\h+(?:vs\.?|v\.?|—)\h+([^\r\n]+?)(?=\h+[|@]|\h+-\h+(?:Over|Under)|$)/iu', $line, $names)) {
+                continue;
+            }
+            $home = trim($names[1]);
+            $away = trim($names[2]);
+            for ($offset = 0; $offset < 2; $offset++) {
+                $continuation = $lines[$next + $offset] ?? '';
+                if (! preg_match('/^(?:de|da|do|dos|das|del|of|Clube|Club|United|City|Town|Athletic|Hotspur)\b[\p{L}\p{M}\h.\x{0027}\x{2019}-]*$/iu', $continuation)) {
+                    break;
+                }
+                $away .= ' '.$continuation;
+            }
+            $plausible = static fn (string $name): bool => preg_match('/^\p{L}/u', $name) === 1
+                && preg_match('/\p{L}{3}/u', $name) === 1
+                && ! preg_match('/^(?:Status|Accepted|Football|League|Market|Total|Registration|Download)\b/iu', $name);
+            if ($plausible($home) && $plausible($away)) {
+                $pairs[] = [$home, $away];
+            }
+        }
+        $selected = $pairs[0] ?? null;
+        foreach (array_slice($pairs, 1) as $pair) {
+            if (FootballFixtureNames::similarity($pair[0], $selected[0]) >= 80
+                && (FootballFixtureNames::similarity($pair[1], $selected[1]) >= 80 || str_starts_with(mb_strtolower($pair[1]), mb_strtolower($selected[1]).' '))
+                && mb_strlen(implode(' ', $pair)) > mb_strlen(implode(' ', $selected))) {
+                $selected = $pair;
+            }
+        }
+
+        return $selected;
     }
 
     /** @return array{home: string, away: string, home_prefix: string, away_prefix: string, home_suffix: string, away_suffix: string}|null */

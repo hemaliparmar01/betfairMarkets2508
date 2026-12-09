@@ -428,6 +428,29 @@ class AlertSystemTest extends TestCase
         Http::assertSentCount(1);
     }
 
+    #[TestWith(["le e vs 3 de Portugal\nTotal 1. (0.5) Over. 1st half 1.48\nRoma VS Sporting Clube\nde Portugal"])]
+    #[TestWith(["Roma VS Sporting\nClube\nde Portugal\nTotal 1. (0.5) Over. 1st half 1.48"])]
+    #[TestWith(["Roma\nVS\nSporting Clube\nde Portugal\nTotal 1. (0.5) Over. 1st half 1.48"])]
+    public function test_source_uses_complete_versus_names_from_the_readable_ocr_layout(string $text): void
+    {
+        config(['services.telegram.allow_unresolved_source' => true]);
+        $id = app(AlertService::class)->source($this->source("Football. UEFA. UEFA Champions League\n".$text));
+        $this->assertNotNull($id);
+        $payload = json_decode(DB::table('alerts')->find($id)->payload, true);
+        $this->assertSame('Roma vs Sporting Clube de Portugal', $payload['match']);
+        $this->assertSame('team_total_goals', $payload['context']['signal']['family']);
+        $this->assertDatabaseCount('football_matches', 0);
+    }
+
+    public function test_unreadable_versus_logo_fragments_are_never_presented_as_team_names(): void
+    {
+        config(['services.telegram.allow_unresolved_source' => true]);
+        $id = app(AlertService::class)->source($this->source("le e vs 3 de Portugal\nTotal 1. (0.5) Over. 1st half 1.48"));
+        $this->assertNotNull($id);
+        $payload = json_decode(DB::table('alerts')->find($id)->payload, true);
+        $this->assertSame('—', $payload['match']);
+    }
+
     public function test_source_does_not_guess_between_paris_clubs_when_the_card_only_says_paris(): void
     {
         $this->fixture(['team1' => 'Paris Saint Germain', 'team2' => 'Angers', 'tournament' => 'Ligue 1']);
