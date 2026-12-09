@@ -125,7 +125,7 @@ class AlertService
         $country = $drop['country'] ?? '';
         $country = trim((string) (is_array($country) ? ($country['name'] ?? '') : $country));
         $competition = FootballSyncController::pinnacleCompetition($country, $label);
-        if ($competition === ['UEFA', 'UEFA Nations League']) {
+        if (in_array($competition, [['UEFA', 'UEFA Nations League'], ['UEFA', 'UEFA Champions League']], true)) {
             return $competition;
         }
         $parts = explode(' - ', $label, 2);

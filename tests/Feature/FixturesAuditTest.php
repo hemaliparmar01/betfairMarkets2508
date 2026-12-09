@@ -8,6 +8,7 @@ use App\Http\Controllers\Users\Football\FootballSyncController;
 use App\Models\Customer;
 use App\Models\Favorite;
 use App\Models\PredictionVote;
+use App\Services\AlertService;
 use App\Services\CustomerAuthService;
 use App\Traits\FootballTrait;
 use Illuminate\Database\Schema\Blueprint;
@@ -519,6 +520,27 @@ class FixturesAuditTest extends TestCase
             'tournament' => 'Coppa Italia U19', 'tournament_country' => 'Italy',
         ]));
         $this->assertSame(['Italy', 'Coppa Italia'], FootballSyncController::pinnacleCompetition('Italy', 'Coppa Italia'));
+    }
+
+    public function test_champions_league_league_phase_titles_keep_the_main_competition_priority_and_allow_all_teams(): void
+    {
+        $football = $this->football();
+        $expected = $football->footballLeaguePriority('UEFA Champions League', 'UEFA');
+        $this->assertNotSame(PHP_INT_MAX, $expected);
+        foreach (['Europe', 'UEFA', 'EUROPE'] as $country) {
+            foreach (['Champions League - League phase', 'UEFA Champions League - League phase', 'Champions League - League phase (Football)', 'UEFA Champions League - League phase (Football)'] as $title) {
+                $this->assertSame($expected, $football->footballLeaguePriority($title, $country));
+                $this->assertSame(['UEFA', 'UEFA Champions League'], FootballSyncController::pinnacleCompetition($country, $title));
+                $this->assertSame(['UEFA', 'UEFA Champions League'], AlertService::pinnacleCompetition(['sport' => 'soccer', 'country' => $country, 'league' => $title]));
+                foreach ([['Arsenal', 'Real Madrid'], ['Dortmund', 'Inter'], ['LASK', 'Fenerbahce'], ['Lens', 'Bodo/Glimt'], ['Liverpool', 'FC Porto'], ['PSV', 'Atl. Madrid'], ['Stuttgart', 'Lille']] as [$home, $away]) {
+                    $this->assertTrue(FootballSyncController::allowsFootballCompetition(['tournament' => $title, 'tournament_country' => $country, 'team1' => $home, 'team2' => $away]));
+                }
+            }
+        }
+        foreach (['Champions League Women - League phase', 'Champions League U19 - League phase', 'Champions League - League phase Qualifiers'] as $title) {
+            $this->assertFalse(FootballSyncController::allowsFootballCompetition(['tournament' => $title, 'tournament_country' => 'Europe']));
+        }
+        $this->assertFalse(FootballSyncController::allowsFootballCompetition(['tournament' => 'Champions League - League phase', 'tournament_country' => 'England']));
     }
 
     public function test_football_priority_normalizes_known_country_and_league_aliases_without_level_collisions(): void
