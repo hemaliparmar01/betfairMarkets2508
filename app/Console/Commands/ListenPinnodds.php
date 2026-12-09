@@ -7,6 +7,7 @@ use Amp\Http\Client\Request;
 use App\Http\Controllers\Users\Football\FootballSyncController;
 use App\Jobs\ProcessAlert;
 use App\Services\AlertService;
+use App\Services\OddsMonitorDrops;
 use Illuminate\Console\Command;
 use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Support\Facades\Broadcast;
@@ -412,6 +413,12 @@ class ListenPinnodds extends Command
                 }
             }
         });
+        try {
+            app(OddsMonitorDrops::class)->capture(array_values($monitorDrops));
+        } catch (Throwable $error) {
+            Log::warning('Odds monitor drop history persistence deferred', ['exception' => $error::class]);
+        }
+
         foreach (array_chunk($monitorDrops, 100) as $batch) {
             $batchParents = [];
             foreach ($batch as $drop) {

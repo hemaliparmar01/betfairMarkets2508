@@ -580,6 +580,7 @@ class FootballController extends Controller
                 $matchedHome = (string) ($alert['home'] ?? '');
                 $matchedAway = (string) ($alert['away'] ?? '');
                 if ($matchedFixture !== null) {
+                    $alert['bf_event_id'] = (string) $matchedFixture['betfair_match_id'];
                     $matchedHome = $alert['bf_home'] = (string) $matchedFixture['team1'];
                     $matchedAway = $alert['bf_away'] = (string) $matchedFixture['team2'];
                     $markets = $matchedFixture['markets'] ?? null;

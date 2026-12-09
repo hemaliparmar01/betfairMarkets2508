@@ -1,0 +1,72 @@
+@php
+    $ka = app()->isLocale('ka');
+    $copy = $ka ? [
+        'title' => 'ბეთფეირის კუშები & პინაკლეს ვარდნები',
+        'subtitle' => 'ბეთფეირის კოეფიციენტების მონიტორინგი და პინაკლეს ვარდნებთან შედარება',
+        'back' => 'უკან', 'theme' => 'მუქი / ნათელი რეჟიმი', 'date' => 'თარიღი:', 'today' => 'დღეს', 'tomorrow' => 'ხვალ',
+        'sort' => 'დალაგება:', 'league' => 'ლიგის მიხედვით', 'timeSort' => 'დროის მიხედვით', 'markets' => 'მარკეტები:',
+        'matchOdds' => 'მატჩ ოდსი (1X2)', 'total' => 'მეტი/ნაკლები', 'btts' => 'ორივე გაიტანს (კი/არა)',
+        'time' => 'დრო', 'match' => 'მატჩი', 'over' => 'მეტი', 'under' => 'ნაკლები', 'yes' => 'კი', 'no' => 'არა',
+        'loading' => 'იტვირთება…', 'live' => 'ცოცხალი განახლებები', 'delayed' => 'განახლებები დაგვიანებულია · ბოლო მიღებული კოეფიციენტები',
+        'empty' => 'ამ თარიღისთვის მატჩები არ არის.', 'error' => 'განახლება ვერ მოხერხდა. ხელახლა ვცდილობთ…',
+        'access' => 'შესასვლელად საჭიროა აქტიური წვდომა.', 'count' => 'მატჩი', 'lay' => 'LAY',
+    ] : [
+        'title' => 'Betfair Odds & Pinnacle Drops Monitor', 'subtitle' => 'Monitor Betfair odds and compare them with Pinnacle drops',
+        'back' => 'Back', 'theme' => 'Dark / light mode', 'date' => 'Date:', 'today' => 'Today', 'tomorrow' => 'Tomorrow',
+        'sort' => 'Sort by:', 'league' => 'By League', 'timeSort' => 'By Time', 'markets' => 'Markets:',
+        'matchOdds' => 'Match Odds (1X2)', 'total' => 'Over/Under', 'btts' => 'BTTS (Yes/No)',
+        'time' => 'Time', 'match' => 'Match', 'over' => 'Over', 'under' => 'Under', 'yes' => 'Yes', 'no' => 'No',
+        'loading' => 'Loading…', 'live' => 'Live updates', 'delayed' => 'Updates delayed · last received odds',
+        'empty' => 'No matches for this date.', 'error' => 'Unable to update. Retrying…', 'access' => 'Active access is required to continue.', 'count' => 'matches', 'lay' => 'LAY',
+    ];
+@endphp
+<!DOCTYPE html>
+<html lang="{{ app()->getLocale() }}">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="csrf-token" content="{{ csrf_token() }}">
+    <meta name="color-scheme" content="light dark">
+    <title>{{ $copy['title'] }}</title>
+    <script>try { if (localStorage.getItem('bf-markets-theme') === 'dark') document.documentElement.dataset.theme = 'dark'; } catch (_) {}</script>
+    @vite(['resources/users/css/odds-monitor.css', 'resources/users/js/odds-monitor.js'])
+</head>
+<body>
+<main id="oddsMonitor" class="monitor" data-source="{{ route('football.betfair-odds.data') }}">
+    <header class="page-title">
+        <a class="back-link" href="{{ route('football.home') }}" data-back>← {{ $copy['back'] }}</a>
+        <h1>{{ $copy['title'] }}</h1>
+        <p>{{ $copy['subtitle'] }}</p>
+        <div class="live-indicator" role="status" aria-live="polite" data-feed-state>{{ $copy['loading'] }}</div>
+        <button type="button" class="theme-toggle" data-theme-toggle aria-label="{{ $copy['theme'] }}" aria-pressed="false">☾</button>
+    </header>
+    <section class="filter-container" aria-label="{{ $copy['date'] }}">
+        <div class="filter-group"><span class="filter-label">{{ $copy['date'] }}</span>
+            <button type="button" class="filter-btn active" data-day="today" aria-pressed="true">{{ $copy['today'] }}</button>
+            <button type="button" class="filter-btn" data-day="tomorrow" aria-pressed="false">{{ $copy['tomorrow'] }}</button>
+            <span class="timezone" data-timezone>{{ getCurrentUserTimezone() }}</span>
+        </div>
+        <div class="filter-group sort-group"><span class="filter-label">{{ $copy['sort'] }}</span>
+            <button type="button" class="filter-btn active" data-sort="league" aria-pressed="true">{{ $copy['league'] }}</button>
+            <button type="button" class="filter-btn" data-sort="time" aria-pressed="false">{{ $copy['timeSort'] }}</button>
+        </div>
+    </section>
+    <section class="market-container" aria-label="{{ $copy['markets'] }}"><span class="filter-label">{{ $copy['markets'] }}</span>
+        <button type="button" class="market-btn active" data-market="match" aria-pressed="true">{{ $copy['matchOdds'] }}</button>
+        @foreach (['0.5', '1.5', '2.5', '3.5', '4.5'] as $line)
+            <button type="button" class="market-btn" data-market="{{ $line }}" aria-pressed="false">{{ $copy['total'] }} {{ $line }}</button>
+        @endforeach
+        <button type="button" class="market-btn" data-market="btts" aria-pressed="false">{{ $copy['btts'] }}</button>
+    </section>
+    <div class="table-wrapper" tabindex="0" aria-label="{{ $copy['title'] }}">
+        <table class="odds-table"><caption class="sr-only">{{ $copy['title'] }}</caption>
+            <thead data-table-head><tr><th scope="col">{{ $copy['time'] }}</th><th scope="col">{{ $copy['match'] }}</th><th scope="col">1</th><th scope="col">X</th><th scope="col">2</th></tr></thead>
+            <tbody data-table-body><tr><td colspan="5" class="empty-state">{{ $copy['loading'] }}</td></tr></tbody>
+        </table>
+    </div>
+    <p class="monitor-status" data-summary aria-live="polite"></p>
+</main>
+<div class="odds-tooltip" role="tooltip" id="oddsMonitorTooltip" hidden></div>
+<script id="oddsMonitorLabels" type="application/json">{!! json_encode($copy, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_AMP | JSON_HEX_QUOT) !!}</script>
+</body>
+</html>

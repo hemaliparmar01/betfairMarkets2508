@@ -11,6 +11,7 @@ use App\Http\Controllers\Users\Cricket\CricketController;
 use App\Http\Controllers\Users\FavoriteController;
 use App\Http\Controllers\Users\FeatureRequestController;
 use App\Http\Controllers\Users\Football\FootballController;
+use App\Http\Controllers\Users\Football\OddsMonitorController;
 use App\Http\Controllers\Users\Greyhounds\GreyhoundsController;
 use App\Http\Controllers\Users\HorseRacing\HorseRacingController;
 use App\Http\Controllers\Users\IceHockey\IceHockeyController;
@@ -90,6 +91,8 @@ Route::prefix('football')->name('football.')->group(function () {
     Route::get('/matches/{matchId}/statistics', [FootballController::class, 'statistics'])->whereNumber('matchId')->name('matches.statistics');
     Route::get('/market-activity', [FootballController::class, 'marketActivity'])->name('market-activity');
     Route::get('/pinnacle-odds', [FootballController::class, 'marketActivity'])->name('pinnacle-odds');
+    Route::get('/betfair-odds', [OddsMonitorController::class, 'index'])->middleware(EnsureFixtureAccess::class)->name('betfair-odds');
+    Route::get('/betfair-odds/data', [OddsMonitorController::class, 'snapshot'])->middleware(EnsureFixtureAccess::class)->name('betfair-odds.data');
     Route::post('filter-football', [FootballController::class, 'filterFootball'])->name('filter-football')->middleware(EnsureFixtureAccess::class);
     Route::post('websocket-football', [FootballController::class, 'websocketFootball'])->middleware(EnsureFixtureAccess::class);
 });

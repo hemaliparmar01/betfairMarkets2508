@@ -13,6 +13,8 @@ export default defineConfig({
                 'resources/users/css/auth.css',
                 'resources/users/js/auth/app.js',
                 'resources/users/js/app.js',
+                'resources/users/css/odds-monitor.css',
+                'resources/users/js/odds-monitor.js',
                 'resources/users/js/sports/football.js',
                 'resources/users/js/sports/cricket.js',
                 'resources/users/js/sports/icehockey.js',
