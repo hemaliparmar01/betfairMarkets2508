@@ -29,6 +29,19 @@ if (root) {
         node.textContent = text;
         return node;
     };
+    const showPlaceholder = (message, loading = false) => {
+        const row = element('tr');
+        const cell = element('td', `empty-state${loading ? ' loading-state' : ''}`);
+        cell.colSpan = sides(state.market).length + 2;
+        cell.setAttribute('role', 'status');
+        if (loading) {
+            const spinner = element('span', 'monitor-loader');
+            spinner.setAttribute('aria-hidden', 'true');
+            cell.append(spinner, element('span', 'sr-only', message));
+        } else cell.textContent = message;
+        row.append(cell); body.replaceChildren(row);
+        body.closest('.table-wrapper').setAttribute('aria-busy', String(loading));
+    };
     const theme = dark => {
         document.documentElement.dataset.theme = dark ? 'dark' : 'light';
         themeButton.textContent = dark ? '☀' : '☾';
@@ -178,6 +191,7 @@ if (root) {
     async function refresh() {
         if (stopped || document.hidden) return;
         if (request) { pending = true; return; }
+        if (!payload) showPlaceholder(labels.loading, true);
         const version = generation;
         const active = new AbortController(); request = active;
         const url = new URL(root.dataset.source, location.origin);
@@ -186,7 +200,7 @@ if (root) {
             const response = await fetch(url, { headers: { Accept: 'application/json' }, credentials: 'same-origin', cache: 'no-store', signal: active.signal });
             if ([401,403].includes(response.status)) {
                 stopped = true; payload = null; rows.clear(); headers.clear(); body.replaceChildren();
-                const row = element('tr'); const td = element('td', 'empty-state', labels.access); td.colSpan = sides(state.market).length + 2; row.append(td); body.append(row);
+                showPlaceholder(labels.access);
                 badge.textContent = labels.access; echo?.disconnect(); clearTimeout(removalTimer); hideTooltip(); return;
             }
             if (!response.ok) throw new Error('snapshot unavailable');
@@ -196,9 +210,12 @@ if (root) {
             root.querySelector('[data-timezone]').textContent = next.timezone;
             render(); status();
         } catch (error) {
-            if (error.name !== 'AbortError' && version === generation) { badge.textContent = labels.error; if (payload) render(); }
+            if (error.name !== 'AbortError' && version === generation) { badge.textContent = labels.error; if (payload) render(); else showPlaceholder(labels.error); }
         } finally {
-            if (request === active) request = null;
+            if (request === active) {
+                request = null;
+                body.closest('.table-wrapper').setAttribute('aria-busy', 'false');
+            }
             if (pending && !stopped) { pending = false; schedule(); }
         }
     }

@@ -45,6 +45,8 @@ class HomePageTest extends TestCase
         $this->assertSame($signedIn ? 0 : 1, $xpath->query('//*[@id="subscriptionModal"][@data-homepage-intro]')->length);
         $this->assertSame(route('home'), $xpath->evaluate('string(//a[img[@data-branding="logo"]]/@href)'));
         $this->assertSame(route('football.pinnacle-odds'), $xpath->evaluate('string(//*[@data-homepage]//a/@href)'));
+        $this->assertSame(route('football.betfair-odds'), $xpath->evaluate('string(//*[@id="navLinks"]/a[@href="'.route('football.pinnacle-odds').'"]/following-sibling::a[1]/@href)'));
+        $this->assertStringContainsString($locale === 'ka' ? 'Betfair-ის კოეფიციენტები' : 'Betfair Odds', $xpath->evaluate('string(//*[@id="navLinks"]/a[@href="'.route('football.betfair-odds').'"])'));
         $this->assertSame(1, $xpath->query('//header')->length);
         $this->assertSame(1, $xpath->query('//div[contains(concat(" ", normalize-space(@class), " "), " footer ")]')->length);
         $this->assertGreaterThan(0, $xpath->query('//*[@id="navLinks"]/a[@href="'.route('football.home').'"]')->length);

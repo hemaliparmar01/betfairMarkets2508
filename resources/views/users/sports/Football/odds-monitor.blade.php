@@ -58,10 +58,10 @@
         @endforeach
         <button type="button" class="market-btn" data-market="btts" aria-pressed="false">{{ $copy['btts'] }}</button>
     </section>
-    <div class="table-wrapper" tabindex="0" aria-label="{{ $copy['title'] }}">
+    <div class="table-wrapper" aria-busy="true" tabindex="0" aria-label="{{ $copy['title'] }}">
         <table class="odds-table"><caption class="sr-only">{{ $copy['title'] }}</caption>
             <thead data-table-head><tr><th scope="col">{{ $copy['time'] }}</th><th scope="col">{{ $copy['match'] }}</th><th scope="col">1</th><th scope="col">X</th><th scope="col">2</th></tr></thead>
-            <tbody data-table-body><tr><td colspan="5" class="empty-state">{{ $copy['loading'] }}</td></tr></tbody>
+            <tbody data-table-body><tr><td colspan="5" class="empty-state loading-state" role="status"><span class="monitor-loader" aria-hidden="true"></span><span class="sr-only">{{ $copy['loading'] }}</span></td></tr></tbody>
         </table>
     </div>
     <p class="monitor-status" data-summary aria-live="polite"></p>

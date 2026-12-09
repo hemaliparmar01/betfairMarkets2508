@@ -92,7 +92,7 @@
         @endauth
     </div>
 </header>
-<div id="navLinks" class="hidden flex-wrap !p-[12px] items-center gap-3 border-b border-[var(--border-neutral-5-2)] p-3 text-[15px] font-medium lg:flex max-[480px]:!px-0 [&>a:nth-child(-n+3)]:max-[480px]:min-w-0 [&>a:nth-child(-n+3)]:max-[480px]:w-full [&>a]:max-[480px]:break-words max-[480px]:gap-2">
+<div id="navLinks" class="hidden flex-wrap !p-[12px] items-center gap-3 border-b border-[var(--border-neutral-5-2)] p-3 text-[15px] font-medium lg:flex max-[480px]:!px-0 [&>a:nth-child(-n+4)]:max-[480px]:min-w-0 [&>a:nth-child(-n+4)]:max-[480px]:w-full [&>a]:max-[480px]:break-words max-[480px]:gap-2">
     <a href="{{ route(request()->routeIs('horseracing.*') ? 'horseracing.home' : (request()->routeIs('greyhounds.*') ? 'greyhounds.home' : (request()->routeIs('tennis.*') ? 'tennis.home' : (request()->routeIs('basketball.*') ? 'basketball.home' : (request()->routeIs('baseball.*') ? 'baseball.home' : (request()->routeIs('americanfootball.*') ? 'americanfootball.home' : (request()->routeIs('icehockey.*') ? 'icehockey.home' : (request()->routeIs('cricket.*') ? 'cricket.home' : 'football.home')))))))) }}" @class(['group flex min-w-[190px] items-center gap-3 rounded-lg border bg-[rgb(var(--surface))] !p-[8px] transition duration-200','border-[var(--border-neutral-5-5)] hover:border-[var(--border-brand-15-2)] hover:shadow-sm','border-l-[3px] !border-l-[var(--border-brand-15-2)] shadow-sm' => request()->routeIs('football.home', 'cricket.home', 'icehockey.home', 'americanfootball.home', 'baseball.home', 'basketball.home', 'tennis.home', 'greyhounds.home', 'horseracing.home')])>
         <span class="flex size-10 shrink-0 items-center justify-center rounded-md bg-[var(--surface-neutral-0-11)] text-[var(--text-brand-15)]">
             <svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
@@ -133,6 +133,18 @@
         <span class="flex flex-col leading-tight">
             <span class="font-semibold text-[var(--text-brand-70)]">{{ __('Pinnacle Odds') }}</span>
             <span class="mt-1 text-xs font-normal text-[var(--text-brand-40)]">{{ __('Realtime odds drops') }}</span>
+        </span>
+    </a>
+
+    <a href="{{ route('football.betfair-odds') }}" @class(['group flex min-w-[190px] items-center gap-3 rounded-lg border bg-[rgb(var(--surface))] !p-[8px] transition duration-200','border-[var(--border-neutral-5-5)] hover:border-[var(--border-brand-15-2)] hover:shadow-sm','border-l-[3px] !border-l-[var(--border-brand-15-2)] shadow-sm' => request()->routeIs('football.betfair-odds')])>
+        <span class="flex size-10 shrink-0 items-center justify-center rounded-md bg-[var(--surface-neutral-0-11)] text-[var(--text-brand-15)]">
+            <svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M4 7h16m-4-4 4 4-4 4M20 17H4m4-4-4 4 4 4"/>
+            </svg>
+        </span>
+        <span class="flex flex-col leading-tight">
+            <span class="font-semibold text-[var(--text-brand-70)]">{{ __('Betfair Odds') }}</span>
+            <span class="mt-1 text-xs font-normal text-[var(--text-brand-40)]">{{ __('Exchange markets & drops') }}</span>
         </span>
     </a>
 
