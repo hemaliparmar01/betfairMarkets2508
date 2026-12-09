@@ -4,7 +4,6 @@ namespace App\Services;
 
 use App\Http\Controllers\Users\Football\FootballController;
 use App\Jobs\ResolveOddsMonitorMatches;
-use App\Models\FootballMatch;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -12,20 +11,20 @@ use Illuminate\Support\Facades\Redis;
 
 class OddsMonitorSnapshot
 {
-    public const MARKETS = ['match', '0.5', '1.5', '2.5', '3.5', '4.5', 'btts'];
+    public const MARKETS = ['match', '0.5', '1.5', '2.5', '3.5', '4.5', 'btts', 'first-match', 'first-0.5', 'first-1.5'];
 
     public function __construct(private OddsMonitorDrops $drops) {}
 
     /** @return array<string, mixed> */
-    public function snapshot(string $day, string $market, string $sort, string $timezone): array
+    public function snapshot(string $day, string $market, string $sort, string $timezone, string $sport = 'football'): array
     {
         $date = CarbonImmutable::now($timezone)->startOfDay()->addDays($day === 'tomorrow' ? 1 : 0);
-        $health = Cache::store('redis')->get('Betfair:processing:football', []);
+        $health = Cache::store('redis')->get('Betfair:processing:'.$sport, []);
         $revision = Redis::get('OddsMonitor:revision');
-        $key = 'OddsMonitor:snapshot:'.hash('sha256', json_encode([$date->toDateString(), $timezone, $market, $sort, $health['sequence'] ?? 0, $revision]));
+        $key = 'OddsMonitor:snapshot:'.hash('sha256', json_encode([$sport, $date->toDateString(), $timezone, $market, $sort, $health['sequence'] ?? 0, $revision]));
         $result = Cache::store('redis')->get($key);
         if ($result === null) {
-            $result = $this->build($date, $market, $sort, $timezone);
+            $result = $this->build($date, $market, $sort, $timezone, $sport);
             $nextRemoval = $result['matches'] === [] ? PHP_INT_MAX : min(array_column($result['matches'], 'remove_at'));
             if ($nextRemoval - now()->timestamp > 1) {
                 Cache::store('redis')->put($key, $result, 1);
@@ -39,18 +38,20 @@ class OddsMonitorSnapshot
     }
 
     /** @return array<string, mixed> */
-    private function build(CarbonImmutable $date, string $market, string $sort, string $timezone): array
+    private function build(CarbonImmutable $date, string $market, string $sort, string $timezone, string $sport): array
     {
+        [$prefix, $table, $providerSport] = OddsMonitorMarkets::SPORTS[$sport];
+        $cacheKey = $prefix.':matches';
         $start = $date->timestamp;
         $end = $date->addDay()->timestamp;
-        $catalog = getInRedis('Football:matches', fixtureIndex: true);
+        $catalog = getInRedis($cacheKey, fixtureIndex: true);
         $entries = [];
-        $database = FootballMatch::query()->whereBetween('start_timestamp', [$start, $end - 1])->whereNotNull('betfair_match_id')->get();
+        $database = DB::table($table.'_matches')->whereBetween('start_timestamp', [$start, $end - 1])->whereNotNull('betfair_match_id')->get();
         foreach ($database as $row) {
-            $entries[(string) $row->betfair_match_id] = array_replace($row->payload ?? [], ['unique_key' => $row->unique_key, 'team1' => $row->team1, 'team2' => $row->team2,
+            $entries[(string) $row->betfair_match_id] = array_replace(json_decode($row->payload ?? '{}', true) ?? [], ['unique_key' => $row->unique_key, 'team1' => $row->team1, 'team2' => $row->team2,
                 'betfair_match_id' => $row->betfair_match_id, 'timestamp' => $row->start_timestamp, 'result_status' => $row->result_status, 'tournament' => $row->tournament]);
         }
-        $cached = $catalog['matches'] ?? getInRedis('Football:matches', readOnly: true) ?? [];
+        $cached = $catalog['matches'] ?? getInRedis($cacheKey, readOnly: true) ?? [];
         foreach ($cached as $key => $entry) {
             $at = (int) ($entry['timestamp'] ?? 0);
             $id = (string) ($entry['betfair_match_id'] ?? '');
@@ -59,21 +60,40 @@ class OddsMonitorSnapshot
             }
         }
         $entries = array_filter($entries, static fn (array $entry): bool => (int) ($entry['timestamp'] ?? 0) + 180 > now()->timestamp
-            && ($entry['result_status'] ?? '') !== 'Finished' && ! MatchBackup::isHidden($entry, 'football', now()->timestamp));
-        $positions = $this->drops->positions($start, $end);
+            && ($entry['result_status'] ?? '') !== 'Finished' && ! MatchBackup::isHidden($entry, $sport, now()->timestamp));
+        $positions = $this->drops->positions($start, $end, $sport);
         $payload = getInRedis('Pinnacle:drops', readOnly: true) ?? [];
-        $recent = array_values(array_filter($payload['signals'] ?? $payload['alerts'] ?? [], static function (array $drop) use ($start, $end): bool {
+        $recent = array_values(array_filter($payload['signals'] ?? $payload['alerts'] ?? [], static function (array $drop) use ($start, $end, $providerSport): bool {
             $at = $drop['starts'] ?? $drop['start'] ?? 0;
             $at = is_numeric($at) ? (int) $at : (int) strtotime((string) $at);
             if ($at > 100000000000) {
                 $at = intdiv($at, 1000);
             }
 
-            return OddsMonitorDrops::identity($drop) !== null && ($at === 0 || ($at >= $start && $at < $end && $at + 180 > now()->timestamp));
+            return ($drop['sport'] ?? '') === $providerSport && OddsMonitorDrops::identity($drop) !== null && ($at === 0 || ($at >= $start && $at < $end && $at + 180 > now()->timestamp));
         }));
         $positions = $this->drops->merge($positions, $recent);
         $positionPayloads = array_values(array_map(static fn (array $position): array => json_decode($position['payload'], true), $positions));
-        $mapped = $positionPayloads === [] ? [] : app(FootballController::class)->marketActivity(['alerts' => $positionPayloads, 'signals' => $payload['signals'] ?? $recent], true, true);
+        $mapped = $sport !== 'football' || $positionPayloads === [] ? $positionPayloads : app(FootballController::class)->marketActivity(['alerts' => $positionPayloads, 'signals' => $payload['signals'] ?? $recent], true, true);
+        if ($sport !== 'football' && $mapped !== []) {
+            $mapping = DB::table('pinnacle_betfair_events')->where('sport', $providerSport)->whereIn('pinnacle_event_id', array_map(static fn (array $drop): string => (string) (($drop['parent_id'] ?? null) ?: $drop['id']), $mapped))->pluck('betfair_event_id', 'pinnacle_event_id');
+            foreach ($mapped as &$drop) {
+                $event = (string) (($drop['parent_id'] ?? null) ?: $drop['id']);
+                $id = $mapping[$event] ?? null;
+                if ($id === null) {
+                    $candidates = array_filter($entries, static fn (array $entry): bool => abs((int) ($entry['timestamp'] ?? 0) - (int) ($drop['starts'] ?? 0)) <= 3600
+                        && FootballFixtureNames::similarity((string) ($entry['team1'] ?? ''), (string) ($drop['home'] ?? '')) >= 90
+                        && FootballFixtureNames::similarity((string) ($entry['team2'] ?? ''), (string) ($drop['away'] ?? '')) >= 90);
+                    if (count($candidates) === 1) {
+                        $id = array_key_first($candidates);
+                    }
+                }
+                if ($id !== null && isset($entries[$id])) {
+                    $drop['bf_event_id'] = (string) $id;
+                }
+            }
+            unset($drop);
+        }
         $pin = [];
         $unmatched = [];
         foreach ($mapped as $drop) {
@@ -90,10 +110,14 @@ class OddsMonitorSnapshot
             if ($position === null || $identity['market'] !== $market) {
                 continue;
             }
-            $pin[(string) $drop['bf_event_id']][$identity['selection']] = ['from' => (float) $position['initial_odds'], 'current' => (float) $position['latest_odds'],
+            $from = $this->drops->startingOdds($position);
+            if ($from === null) {
+                continue;
+            }
+            $pin[(string) $drop['bf_event_id']][$identity['selection']] = ['initial' => (float) $position['initial_odds'], 'last_from' => (float) ($position['last_drop_from'] ?? $drop['from_price']), 'from' => $from, 'current' => (float) $position['latest_odds'],
                 'at' => (int) $position['latest_at'], 'revision' => $position['drop_id']];
         }
-        if ($unmatched !== [] && config('services.sportsmeld.key')) {
+        if ($sport === 'football' && $unmatched !== [] && config('services.sportsmeld.key')) {
             ResolveOddsMonitorMatches::dispatch(array_slice(array_values($unmatched), 0, 25));
         }
         $full = [];
@@ -104,18 +128,19 @@ class OddsMonitorSnapshot
         }
         $keys = $catalog === null ? [] : array_values(array_column(array_filter($entries, static fn (array $entry): bool => ! empty($entry['_from_cache'])), 'unique_key'));
         foreach (array_chunk($keys, 25) as $batch) {
-            $rows = getInRedis('Football:matches', readOnly: true, matchKeys: $batch, snapshot: $catalog) ?? [];
+            $rows = getInRedis($cacheKey, readOnly: true, matchKeys: $batch, snapshot: $catalog) ?? [];
             foreach ($rows as $row) {
                 $full[(string) ($row['betfair_match_id'] ?? '')] = $row;
             }
-            sportsMatchRecordCache('Football:matches', activeOnly: false)?->releaseReadSnapshot();
+            sportsMatchRecordCache($cacheKey, activeOnly: false)?->releaseReadSnapshot();
         }
-        $type = $market === 'match' ? 'MATCH_ODDS' : ($market === 'btts' ? 'BOTH_TEAMS_TO_SCORE' : 'OVER_UNDER_'.(int) round((float) $market * 10));
+        $type = OddsMonitorMarkets::type($market);
         $missing = array_keys(array_diff_key($entries, $full));
-        $dbMarkets = $missing === [] ? collect() : DB::table('football_markets')->whereIn('football_match_unique_key', array_column(array_intersect_key($entries, array_flip($missing)), 'unique_key'))
-            ->whereIn('market_type', str_starts_with($type, 'OVER_UNDER_') ? [$type, 'ALT_TOTAL_GOALS'] : [$type])->get(['football_match_unique_key', 'market_id', 'payload'])->groupBy('football_match_unique_key');
+        $dbMarkets = $missing === [] ? collect() : DB::table($table.'_markets')->whereIn($table.'_match_unique_key', array_column(array_intersect_key($entries, array_flip($missing)), 'unique_key'))
+            ->get([$table.'_match_unique_key', 'market_id', 'payload'])->groupBy($table.'_match_unique_key');
         $priority = app(FootballController::class);
         $matches = [];
+        $availableMarkets = $sport === 'football' ? self::MARKETS : ['match'];
         foreach ($entries as $id => $entry) {
             $row = $full[$id] ?? $entry;
             $runners = [];
@@ -128,19 +153,41 @@ class OddsMonitorSnapshot
                     $runners[] = json_decode($runner->payload, true) ?? [];
                 }
             }
-            $runners = array_values(array_filter($runners, static fn (array $runner): bool => BetfairFootballTotals::matches($runner, $type)
+            if ($sport !== 'football') {
+                foreach ($runners as $runner) {
+                    $runnerType = $runner['marketType'] ?? '';
+                    if ($runnerType === 'BOTH_TEAMS_TO_SCORE') {
+                        $availableMarkets[] = 'btts';
+                    }
+                    $line = null;
+                    if (preg_match('/^OVER_UNDER_(\d+)$/', $runnerType, $parts)) {
+                        $line = (float) $parts[1] / 10;
+                    } elseif ($runnerType === 'COMBINED_TOTAL') {
+                        $line = preg_match('/^(?:over|under)\s+\+?(\d+(?:\.\d+)?)/i', $runner['runner'] ?? '', $parts) ? $parts[1] : ($runner['handicap'] ?? null);
+                    }
+                    if (is_numeric($line) && (float) $line > 0 && (float) $line <= 1000) {
+                        $availableMarkets[] = rtrim(rtrim(number_format((float) $line, 4, '.', ''), '0'), '.');
+                    }
+                }
+            }
+            $runners = array_values(array_filter($runners, static fn (array $runner): bool => OddsMonitorMarkets::matches($runner, $market, $sport)
                 && ! in_array($runner['market_status'] ?? 'OPEN', ['SUSPENDED', 'CLOSED'], true)));
-            $sides = $market === 'match' ? ['home', 'draw', 'away'] : ($market === 'btts' ? ['yes', 'no'] : ['over', 'under']);
+            $sides = OddsMonitorMarkets::sides($market, $sport);
             $cells = [];
             foreach ($sides as $side) {
                 $candidates = array_values(array_filter($runners, fn (array $runner): bool => $this->selection($runner, $side, $entry)));
                 $candidates = BetfairFootballTotals::preferDedicated($candidates, $type);
+                if ($market === 'match' && count($candidates) > 1) {
+                    $preferred = $sport === 'icehockey' ? 'RT_MATCH_ODDS' : 'MATCH_ODDS';
+                    $dedicated = array_values(array_filter($candidates, static fn (array $runner): bool => ($runner['marketType'] ?? '') === $preferred));
+                    $candidates = $dedicated !== [] ? $dedicated : $candidates;
+                }
                 $cells[$side] = ['betfair' => count($candidates) === 1 ? $this->quote($candidates[0]) : null, 'pinnacle' => $pin[$id][$side] ?? null];
             }
             $country = (string) ($entry['tournament_country'] ?? $entry['country'] ?? '');
             $league = (string) ($entry['tournament'] ?? '');
             $matches[] = ['id' => (string) $id, 'home' => (string) ($entry['team1'] ?? ''), 'away' => (string) ($entry['team2'] ?? ''),
-                'league' => $league, 'country' => $country, 'league_key' => $country.'|'.$league, 'priority' => $priority->footballLeaguePriority($league, $country),
+                'league' => $league, 'country' => $country, 'league_key' => $country.'|'.$league, 'priority' => $sport === 'football' ? $priority->footballLeaguePriority($league, $country) : 999,
                 'starts_at' => (int) $entry['timestamp'], 'remove_at' => (int) $entry['timestamp'] + 180,
                 'time' => CarbonImmutable::createFromTimestamp((int) $entry['timestamp'], $timezone)->format('H:i'), 'cells' => $cells];
         }
@@ -148,7 +195,7 @@ class OddsMonitorSnapshot
             ?: ($a['priority'] <=> $b['priority']) ?: ($sort === 'league' ? strcmp($a['league_key'], $b['league_key']) : 0)
             ?: ($a['starts_at'] <=> $b['starts_at']) ?: strcmp($a['id'], $b['id']));
 
-        return ['date' => $date->toDateString(), 'timezone' => $timezone, 'server_time' => now()->timestamp, 'matches' => $matches,
+        return ['markets' => array_values(array_unique($availableMarkets)), 'sport' => $sport, 'sides' => OddsMonitorMarkets::sides($market, $sport), 'date' => $date->toDateString(), 'timezone' => $timezone, 'server_time' => now()->timestamp, 'matches' => $matches,
             'feed' => racingFeedHealth('prematch'), 'pinnacle_feed' => $payload['feeds']['prematch'] ?? ['status' => 'waiting']];
     }
 
@@ -158,7 +205,7 @@ class OddsMonitorSnapshot
 
         return match ($side) {
             'home', 'away' => FootballFixtureNames::similarity($name, (string) ($match[$side === 'home' ? 'team1' : 'team2'] ?? '')) >= 80,
-            'draw' => in_array($name, ['draw', 'the draw'], true),
+            'draw' => in_array($name, ['draw', 'the draw', 'tie'], true),
             'over', 'under' => $name === $side || str_starts_with($name, $side.' '),
             default => $name === $side,
         };

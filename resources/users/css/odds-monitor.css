@@ -199,3 +199,5 @@ button:focus-visible, a:focus-visible, [tabindex]:focus-visible { outline:2px so
 .odds-table td.loading-state { height:160px; }
 .monitor-loader { display:block; width:32px; height:32px; margin:0 auto; border:3px solid var(--border-light); border-top-color:var(--btn-active-bg); border-radius:50%; animation:monitorLoaderSpin .75s linear infinite; }
 @keyframes monitorLoaderSpin { to { transform:rotate(360deg); } }
+
+.odds-tooltip { white-space:pre-line; line-height:1.6; }

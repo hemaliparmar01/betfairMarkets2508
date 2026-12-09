@@ -5,7 +5,8 @@
         'subtitle' => 'ბეთფეირის კოეფიციენტების მონიტორინგი და პინაკლეს ვარდნებთან შედარება',
         'back' => 'უკან', 'theme' => 'მუქი / ნათელი რეჟიმი', 'date' => 'თარიღი:', 'today' => 'დღეს', 'tomorrow' => 'ხვალ',
         'sort' => 'დალაგება:', 'league' => 'ლიგის მიხედვით', 'timeSort' => 'დროის მიხედვით', 'markets' => 'მარკეტები:',
-        'matchOdds' => 'მატჩ ოდსი (1X2)', 'total' => 'მეტი/ნაკლები', 'btts' => 'ორივე გაიტანს (კი/არა)',
+        'sports' => 'სპორტი:', 'firstHalf' => 'პირველი ტაიმი', 'original' => 'საწყისი', 'latestDrop' => 'ბოლო ვარდნა',
+        'matchOddsTwoWay' => 'მატჩის შედეგი (1/2)', 'matchOdds' => 'მატჩ ოდსი (1X2)', 'total' => 'მეტი/ნაკლები', 'btts' => 'ორივე გაიტანს (კი/არა)',
         'time' => 'დრო', 'match' => 'მატჩი', 'over' => 'მეტი', 'under' => 'ნაკლები', 'yes' => 'კი', 'no' => 'არა',
         'loading' => 'იტვირთება…', 'live' => 'ცოცხალი განახლებები', 'delayed' => 'განახლებები დაგვიანებულია · ბოლო მიღებული კოეფიციენტები',
         'empty' => 'ამ თარიღისთვის მატჩები არ არის.', 'error' => 'განახლება ვერ მოხერხდა. ხელახლა ვცდილობთ…',
@@ -14,7 +15,8 @@
         'title' => 'Betfair Odds & Pinnacle Drops Monitor', 'subtitle' => 'Monitor Betfair odds and compare them with Pinnacle drops',
         'back' => 'Back', 'theme' => 'Dark / light mode', 'date' => 'Date:', 'today' => 'Today', 'tomorrow' => 'Tomorrow',
         'sort' => 'Sort by:', 'league' => 'By League', 'timeSort' => 'By Time', 'markets' => 'Markets:',
-        'matchOdds' => 'Match Odds (1X2)', 'total' => 'Over/Under', 'btts' => 'BTTS (Yes/No)',
+        'sports' => 'Sports:', 'firstHalf' => 'First Half', 'original' => 'Original', 'latestDrop' => 'Latest drop',
+        'matchOddsTwoWay' => 'Match Odds (1/2)', 'matchOdds' => 'Match Odds (1X2)', 'total' => 'Over/Under', 'btts' => 'BTTS (Yes/No)',
         'time' => 'Time', 'match' => 'Match', 'over' => 'Over', 'under' => 'Under', 'yes' => 'Yes', 'no' => 'No',
         'loading' => 'Loading…', 'live' => 'Live updates', 'delayed' => 'Updates delayed · last received odds',
         'empty' => 'No matches for this date.', 'error' => 'Unable to update. Retrying…', 'access' => 'Active access is required to continue.', 'count' => 'matches', 'lay' => 'LAY',
@@ -51,10 +53,19 @@
             <button type="button" class="filter-btn" data-sort="time" aria-pressed="false">{{ $copy['timeSort'] }}</button>
         </div>
     </section>
-    <section class="market-container" aria-label="{{ $copy['markets'] }}"><span class="filter-label">{{ $copy['markets'] }}</span>
+    <section class="market-container" aria-label="{{ $copy['sports'] }}"><span class="filter-label">{{ $copy['sports'] }}</span>
+        @foreach (['football' => ['Football', 'ფეხბურთი'], 'tennis' => ['Tennis', 'ჩოგბურთი'], 'basketball' => ['Basketball', 'კალათბურთი'], 'cricket' => ['Cricket', 'კრიკეტი'], 'icehockey' => ['Ice Hockey', 'ყინულის ჰოკეი'], 'americanfootball' => ['American Football', 'ამერიკული ფეხბურთი'], 'baseball' => ['Baseball', 'ბეისბოლი']] as $sport => $names)
+            <button type="button" class="filter-btn {{ $sport === 'football' ? 'active' : '' }}" data-sport="{{ $sport }}" aria-pressed="{{ $sport === 'football' ? 'true' : 'false' }}">{{ $names[$ka ? 1 : 0] }}</button>
+        @endforeach
+    </section>
+    <section class="market-container" data-markets aria-label="{{ $copy['markets'] }}"><span class="filter-label">{{ $copy['markets'] }}</span>
         <button type="button" class="market-btn active" data-market="match" aria-pressed="true">{{ $copy['matchOdds'] }}</button>
         @foreach (['0.5', '1.5', '2.5', '3.5', '4.5'] as $line)
             <button type="button" class="market-btn" data-market="{{ $line }}" aria-pressed="false">{{ $copy['total'] }} {{ $line }}</button>
+        @endforeach
+        <button type="button" class="market-btn" data-market="first-match" aria-pressed="false">{{ $copy['firstHalf'] }} · {{ $copy['matchOdds'] }}</button>
+        @foreach (['0.5', '1.5'] as $line)
+            <button type="button" class="market-btn" data-market="first-{{ $line }}" aria-pressed="false">{{ $copy['firstHalf'] }} · {{ $copy['total'] }} {{ $line }}</button>
         @endforeach
         <button type="button" class="market-btn" data-market="btts" aria-pressed="false">{{ $copy['btts'] }}</button>
     </section>

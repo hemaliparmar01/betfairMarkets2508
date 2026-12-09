@@ -81,14 +81,24 @@ class ListenPinnodds extends Command
         }
 
         $pending = [];
+        $monitorPending = [];
         $feeds = array_fill_keys(['prematch'], ['status' => 'connecting', 'last_frame_at' => 0]);
         $bodies = [];
         $dirty = true;
         $lastFlushAt = 0;
         $client = (new HttpClientBuilder)->retry(0)->build();
-        $flush = function () use (&$pending, &$feeds, &$dirty, &$lastFlushAt): void {
+        $flush = function () use (&$pending, &$monitorPending, &$feeds, &$dirty, &$lastFlushAt): void {
             if (! $dirty && time() - $lastFlushAt < 30) {
                 return;
+            }
+            if ($monitorPending !== []) {
+                $monitorPending = array_filter($monitorPending, static fn (array $drop): bool => $drop['monitor_received_at'] > microtime(true) - 300);
+                try {
+                    app(OddsMonitorDrops::class)->capture(array_values($monitorPending));
+                    $monitorPending = [];
+                } catch (Throwable $error) {
+                    Log::warning('Odds monitor drop capture deferred', ['exception' => $error::class]);
+                }
             }
             try {
                 $this->storeDrops($pending, $feeds);
@@ -151,7 +161,7 @@ class ListenPinnodds extends Command
 
         $listeners = [];
         foreach (['prematch' => '/odds-drop-prematch'] as $mode => $path) {
-            $listeners[] = async(function () use ($client, $key, $mode, $path, &$pending, &$feeds, &$bodies, &$dirty): void {
+            $listeners[] = async(function () use ($client, $key, $mode, $path, &$pending, &$monitorPending, &$feeds, &$bodies, &$dirty): void {
                 $backoff = 1;
                 while (true) {
                     $retryAfter = 0;
@@ -211,6 +221,10 @@ class ListenPinnodds extends Command
                                     if (isset($frame['type'])) {
                                         continue;
                                     }
+                                    foreach ($this->normalizeDrops($frame, $mode, monitorOnly: true) as $alertKey => $drop) {
+                                        $monitorPending[$drop['sport'].'|'.$alertKey] ??= $drop + ['monitor_received_at' => microtime(true)];
+                                    }
+                                    $monitorPending = array_slice($monitorPending, -5000, null, true);
                                     $drops = $this->normalizeDrops($frame, $mode);
                                     foreach ($drops as $drop) {
                                         $sport = $drop['sport'];
@@ -252,15 +266,22 @@ class ListenPinnodds extends Command
     }
 
     /** @return array<string, array<string, mixed>> */
-    private function normalizeDrops(array $frame, string $mode): array
+    private function normalizeDrops(array $frame, string $mode, bool $monitorOnly = false): array
     {
         $alerts = [];
         if ($mode !== 'prematch') {
             return [];
         }
         foreach (array_is_list($frame) ? $frame : [$frame] as $drop) {
-            if (! is_array($drop) || empty($drop['home']) || empty($drop['away']) || ! isset($drop['id'])
-                || ! AlertService::allowsPinnacleMarket($drop)) {
+            if (! is_array($drop) || empty($drop['home']) || empty($drop['away']) || ! isset($drop['id'])) {
+                continue;
+            }
+            $sport = AlertService::pinnacleSport($drop);
+            if ($monitorOnly && $sport === '') {
+                $sport = str_replace(['_', ' '], '-', strtolower((string) ($drop['sport'] ?? '')));
+            }
+            $monitorDrop = array_replace($drop, ['sport' => $sport, 'feed' => $mode]);
+            if ($monitorOnly ? (OddsMonitorDrops::identity($monitorDrop) === null || (AlertService::pinnacleStartsAt($drop) > 0 && AlertService::pinnacleStartsAt($drop) <= time())) : ! AlertService::allowsPinnacleMarket($drop)) {
                 continue;
             }
             $from = (float) ($drop['from_price'] ?? 0);
@@ -276,7 +297,7 @@ class ListenPinnodds extends Command
             $alerts[$alertKey] = array_replace($drop, [
                 'alert_key' => $alertKey,
                 'feed' => $mode,
-                'sport' => AlertService::pinnacleSport($drop),
+                'sport' => $sport,
                 'is_live' => filter_var($drop['is_live'] ?? ($mode === 'live'), FILTER_VALIDATE_BOOLEAN),
                 'from_price' => $from,
                 'to_price' => $to,

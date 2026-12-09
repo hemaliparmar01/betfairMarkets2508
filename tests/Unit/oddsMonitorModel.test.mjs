@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {price, sides, movement, history, newDrop, isExpired, leagueBlocks} from '../../resources/users/js/oddsMonitorModel.js';
+import {price, sides, movement, history, newDrop, isExpired, leagueBlocks, pinnacleHistory} from '../../resources/users/js/oddsMonitorModel.js';
 test('each selected market has the correct outcome columns', () => {
  assert.deepEqual(sides('match'), ['home','draw','away']);
  assert.deepEqual(sides('2.5'), ['over','under']);
@@ -25,4 +25,15 @@ test('chronological order keeps repeated league headers when leagues interleave'
  const result=leagueBlocks([{id:1,league_key:'a'},{id:2,league_key:'b'},{id:3,league_key:'a'}]);
  assert.deepEqual(result.map(row=>row.match.id),[1,2,3]);
  assert.equal(new Set(result.map(row=>row.headerKey)).size,3);
+});
+
+test('first half and sport outcome columns remain specific to their sport', () => {
+ assert.deepEqual(sides('first-match'), ['home','draw','away']);
+ assert.deepEqual(sides('first-0.5'), ['over','under']);
+ assert.deepEqual(sides('match','tennis'), ['home','away']);
+ assert.deepEqual(sides('match','cricket'), ['home','draw','away']);
+});
+test('original provider baseline survives a rebound while latest drop stays accurate', () => {
+ const text=pinnacleHistory({initial:2.26,from:2.5,last_from:2.5,current:2.44}, {original:'Original',latestDrop:'Latest drop'});
+ assert.equal(text,'Original: 2.26 → 2.44\nLatest drop: 2.50 → 2.44');
 });

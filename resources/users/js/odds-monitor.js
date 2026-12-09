@@ -1,4 +1,4 @@
-import { price, sides, movement, history, newDrop, isExpired, leagueBlocks } from './oddsMonitorModel.js';
+import { price, sides, movement, history, newDrop, isExpired, leagueBlocks, pinnacleHistory } from './oddsMonitorModel.js';
 
 const root = document.getElementById('oddsMonitor');
 if (root) {
@@ -9,7 +9,7 @@ if (root) {
     const summary = root.querySelector('[data-summary]');
     const tooltip = document.getElementById('oddsMonitorTooltip');
     const themeButton = root.querySelector('[data-theme-toggle]');
-    let state = { day: 'today', market: 'match', sort: 'league' };
+    let state = { day: 'today', market: 'match', sort: 'league', sport: 'football' };
     let payload = null;
     let request = null;
     let generation = 0;
@@ -32,7 +32,7 @@ if (root) {
     const showPlaceholder = (message, loading = false) => {
         const row = element('tr');
         const cell = element('td', `empty-state${loading ? ' loading-state' : ''}`);
-        cell.colSpan = sides(state.market).length + 2;
+        cell.colSpan = sides(state.market, state.sport).length + 2;
         cell.setAttribute('role', 'status');
         if (loading) {
             const spinner = element('span', 'monitor-loader');
@@ -100,7 +100,7 @@ if (root) {
         if (view.arrow.textContent !== symbol) view.arrow.textContent = symbol;
         const arrowClass = `arrow${symbol ? ` arrow-${direction}` : ''}`;
         if (view.arrow.className !== arrowClass) view.arrow.className = arrowClass;
-        const tip = pinnacle && quote ? `${price(quote.from)} → ${price(quote.current)}` : history(quote);
+        const tip = pinnacle && quote ? pinnacleHistory(quote, labels) : history(quote);
         if (tip) { view.node.dataset.history = tip; view.node.tabIndex = 0; }
         else { delete view.node.dataset.history; view.node.removeAttribute('tabindex'); }
         if (view.lay) view.lay.textContent = quote?.lay ? `${labels.lay} ${price(quote.lay)}` : '';
@@ -123,7 +123,7 @@ if (root) {
         const name = element('span', 'match-name', `${match.home} - ${match.away}`); name.title = name.textContent;
         matchCell.append(name); node.append(time, matchCell);
         const cells = {};
-        for (const side of sides(state.market)) {
+        for (const side of sides(state.market, state.sport)) {
             const td = element('td'); const block = element('div', 'odds-block');
             const betfair = createQuote('betfair'); const pinnacle = createQuote('pinnacle');
             block.append(betfair.node, pinnacle.node); td.append(block); node.append(td);
@@ -146,7 +146,7 @@ if (root) {
                 wantedHeaders.add(headerKey);
                 let row = headers.get(headerKey);
                 if (!row) { row = element('tr'); const title = element('th', 'league-header'); title.scope = 'rowgroup'; row.append(title); headers.set(headerKey, row); }
-                row.firstChild.colSpan = sides(state.market).length + 2;
+                row.firstChild.colSpan = sides(state.market, state.sport).length + 2;
                 const title = `${match.country ? `${match.country}: ` : ''}${match.league}`;
                 if (row.firstChild.textContent !== title) row.firstChild.textContent = title;
                 order.push(row);
@@ -156,7 +156,7 @@ if (root) {
             if (row.time.textContent !== match.time) row.time.textContent = match.time;
             const name = `${match.home} - ${match.away}`;
             if (row.name.textContent !== name) { row.name.textContent = name; row.name.title = name; }
-            for (const side of sides(state.market)) {
+            for (const side of sides(state.market, state.sport)) {
                 paintQuote(row.cells[side].betfair, match.cells[side]?.betfair);
                 paintQuote(row.cells[side].pinnacle, match.cells[side]?.pinnacle, true);
             }
@@ -172,7 +172,7 @@ if (root) {
         }
         if (order.length === 0) {
             const row = element('tr'); row.dataset.empty = '';
-            const td = element('td', 'empty-state', labels.empty); td.colSpan = sides(state.market).length + 2;
+            const td = element('td', 'empty-state', labels.empty); td.colSpan = sides(state.market, state.sport).length + 2;
             row.append(td); body.append(row);
         }
         summary.textContent = `${payload.date} · ${payload.timezone} · ${payload.matches.length} ${labels.count}`;
@@ -184,9 +184,30 @@ if (root) {
     };
     const columns = () => {
         const row = element('tr');
-        const names = state.market === 'match' ? ['1', 'X', '2'] : state.market === 'btts' ? [labels.yes, labels.no] : [`${labels.over} ${state.market}`, `${labels.under} ${state.market}`];
+        const prefix = state.market.startsWith('first-') ? `${labels.firstHalf} · ` : '';
+        const names = sides(state.market, state.sport).map(side => ({home:'1', draw:'X', away:'2', yes:labels.yes, no:labels.no, over:`${prefix}${labels.over} ${state.market.replace('first-', '')}`, under:`${prefix}${labels.under} ${state.market.replace('first-', '')}`})[side]);
         for (const label of [labels.time, labels.match, ...names]) { const th = element('th', '', label); th.scope = 'col'; row.append(th); }
         head.replaceChildren(row);
+    };
+    const marketLabel = market => {
+        const first = market.startsWith('first-');
+        const base = market.replace('first-', '');
+        const label = base === 'match' ? (sides(market, state.sport).length === 2 ? labels.matchOddsTwoWay : labels.matchOdds) : base === 'btts' ? labels.btts : `${labels.total} ${base}`;
+        return first ? `${labels.firstHalf} · ${label}` : label;
+    };
+    const marketTabs = markets => {
+        const container = root.querySelector('[data-markets]');
+        const key = JSON.stringify([state.sport, markets, state.market]);
+        if (container.dataset.version === key) return;
+        container.dataset.version = key;
+        const title = element('span', 'filter-label', labels.markets);
+        const buttons = markets.map(market => {
+            const button = element('button', `market-btn${state.market === market ? ' active' : ''}`, marketLabel(market));
+            button.type = 'button'; button.dataset.market = market;
+            button.setAttribute('aria-pressed', String(state.market === market));
+            return button;
+        });
+        container.replaceChildren(title, ...buttons);
     };
     async function refresh() {
         if (stopped || document.hidden) return;
@@ -208,7 +229,7 @@ if (root) {
             if (version !== generation || active.signal.aborted) return;
             payload = next; clockOffset = next.server_time * 1000 - Date.now();
             root.querySelector('[data-timezone]').textContent = next.timezone;
-            render(); status();
+            marketTabs(next.markets); render(); status();
         } catch (error) {
             if (error.name !== 'AbortError' && version === generation) { badge.textContent = labels.error; if (payload) render(); else showPlaceholder(labels.error); }
         } finally {
@@ -224,11 +245,15 @@ if (root) {
         scheduled = setTimeout(() => { scheduled = null; refresh(); }, 150);
     }
     root.addEventListener('click', event => {
-        const button = event.target.closest('[data-day],[data-sort],[data-market]');
+        const button = event.target.closest('[data-day],[data-sort],[data-market],[data-sport]');
         if (!button) return;
-        const kind = button.hasAttribute('data-day') ? 'day' : button.hasAttribute('data-sort') ? 'sort' : 'market';
+        const kind = button.hasAttribute('data-sport') ? 'sport' : button.hasAttribute('data-day') ? 'day' : button.hasAttribute('data-sort') ? 'sort' : 'market';
         if (state[kind] === button.dataset[kind]) return;
         state[kind] = button.dataset[kind]; generation++;
+        if (kind === 'sport') {
+            state.market = 'match';
+            marketTabs(state.sport === 'football' ? ['match','0.5','1.5','2.5','3.5','4.5','btts','first-match','first-0.5','first-1.5'] : ['match']);
+        }
         request?.abort(); request = null; pending = false;
         clearTimeout(removalTimer); hideTooltip();
         root.querySelectorAll(`[data-${kind}]`).forEach(node => { const on = node === button; node.classList.toggle('active', on); node.setAttribute('aria-pressed', String(on)); });
@@ -241,7 +266,9 @@ if (root) {
         import('../../js/echo.js').then(() => {
             if (stopped) { window.Echo?.disconnect(); return; }
             echo = window.Echo;
-            echo.channel('sports.football.live').listen('.score.updated', schedule);
+            for (const sport of ['football','tennis','basketball','cricket','icehockey','americanfootball','baseball']) {
+                echo.channel(`sports.${sport}.live`).listen('.score.updated', () => { if (state.sport === sport) schedule(); });
+            }
             echo.channel('sports.pinnacle.drops').listen('.drops.updated', schedule);
             echo.connector.pusher.connection.bind('state_change', ({ current }) => {
                 socketConnected = current === 'connected'; status(); if (socketConnected) schedule();

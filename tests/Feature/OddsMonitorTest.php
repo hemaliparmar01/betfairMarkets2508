@@ -2,10 +2,13 @@
 
 namespace Tests\Feature;
 
+use App\Console\Commands\ListenPinnodds;
 use App\Models\FootballMarket;
 use App\Models\FootballMatch;
 use App\Services\OddsMonitorDrops;
+use App\Services\OddsMonitorMarkets;
 use App\Services\OddsMonitorSnapshot;
+use Database\Factories\CustomerFactory;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Cache;
@@ -68,9 +71,69 @@ class OddsMonitorTest extends TestCase
         $this->assertEquals(3.6, $state['initial_odds']);
         $this->assertEquals(3.1, $state['latest_odds']);
         $this->assertSame('second', $state['drop_id']);
+        $this->assertEquals(3.6, (new OddsMonitorDrops)->startingOdds($state));
         $ttl = Redis::ttl('OddsMonitor:event:pin-1');
         $this->assertGreaterThan(3500, $ttl);
         $this->assertLessThanOrEqual(3780, $ttl);
+    }
+
+    public function test_a_rebound_starts_a_new_drop_run_for_each_total_line_without_losing_continuous_history(): void
+    {
+        foreach ([2.5, 3.5] as $line) {
+            $base = ['sect' => 'Totals', 'point' => $line, 'outcome' => 'Over'];
+            $drops = [
+                $this->drop($base + ['from_price' => 2.26, 'to_price' => 2.20, 'alert_key' => 'old-'.$line]),
+                $this->drop($base + ['from_price' => 2.50, 'to_price' => 2.44, 'alerted' => now()->timestamp - 5, 'alert_key' => 'rebound-'.$line]),
+                $this->drop($base + ['from_price' => 2.44, 'to_price' => 2.43, 'alerted' => now()->timestamp - 1, 'alert_key' => 'latest-'.$line]),
+            ];
+            $history = new OddsMonitorDrops;
+            $merged = $history->merge([], $drops);
+            $pure = reset($merged);
+            foreach ($drops as $drop) {
+                $history->capture([$drop]);
+            }
+            $history->capture([$drops[0], $drops[1]]);
+            $states = $history->positions(now()->startOfDay()->timestamp, now()->addDay()->endOfDay()->timestamp);
+            $state = $states[OddsMonitorDrops::identity($drops[0])['position_key']];
+            $this->assertEquals(2.26, $state['initial_odds']);
+            $this->assertEquals(2.43, $state['latest_odds']);
+            $this->assertEquals(2.50, $history->startingOdds($state));
+            $this->assertEquals($history->startingOdds($pure), $history->startingOdds($state));
+        }
+    }
+
+    public function test_existing_cached_history_uses_the_actual_latest_drop_when_the_old_baseline_is_lower(): void
+    {
+        $history = new OddsMonitorDrops;
+        $legacy = ['initial_odds' => 2.26, 'latest_odds' => 2.44, 'payload' => json_encode(['from_price' => 2.50, 'to_price' => 2.44])];
+        $this->assertSame(2.50, $history->startingOdds($legacy));
+        $this->assertNull($history->startingOdds(array_replace($legacy, ['payload' => json_encode(['from_price' => 2.26, 'to_price' => 2.44])])));
+        $next = $history->merge(['position' => $legacy], []);
+        $this->assertSame($legacy, $next['position']);
+    }
+
+    public function test_total_tooltips_repair_existing_cached_baselines_without_waiting_for_a_new_drop(): void
+    {
+        $this->fixture('mapped', now()->addHour()->timestamp);
+        DB::table('pinnacle_betfair_events')->insert(['sport' => 'soccer', 'pinnacle_event_id' => 'pin-1', 'betfair_event_id' => 'mapped']);
+        $history = new OddsMonitorDrops;
+        foreach ([2.5, 3.5] as $line) {
+            $drop = $this->drop(['sect' => 'Totals', 'point' => $line, 'outcome' => 'Over', 'from_price' => 2.50, 'to_price' => 2.44]);
+            $history->capture([$drop]);
+            $key = OddsMonitorDrops::identity($drop)['position_key'];
+            $state = json_decode(Redis::hget('OddsMonitor:event:pin-1', $key), true);
+            unset($state['drop_start_odds'], $state['drop_start_at'], $state['drop_start_observed_at'], $state['last_drop_from']);
+            $state['initial_odds'] = 2.26;
+            Redis::hset('OddsMonitor:event:pin-1', $key, json_encode($state));
+        }
+        foreach (['2.5', '3.5'] as $market) {
+            $quote = app(OddsMonitorSnapshot::class)->snapshot('today', $market, 'league', 'UTC')['matches'][0]['cells']['over']['pinnacle'];
+            $this->assertNotNull($quote);
+            $this->assertSame(2.50, $quote['from']);
+            $this->assertSame(2.44, $quote['current']);
+            $this->assertGreaterThan($quote['current'], $quote['from']);
+        }
+        Http::assertNothingSent();
     }
 
     public function test_canonical_kickoff_controls_expiry_and_expired_event_data_is_deleted(): void
@@ -119,7 +182,7 @@ class OddsMonitorTest extends TestCase
     public function test_invalid_live_and_other_period_drops_cannot_pollute_monitor(): void
     {
         $service = new OddsMonitorDrops;
-        $this->assertSame([], $service->merge([], [$this->drop(['is_live' => true]), $this->drop(['period' => 1]), $this->drop(['to_price' => 3.8])]));
+        $this->assertSame([], $service->merge([], [$this->drop(['is_live' => true]), $this->drop(['period' => 2]), $this->drop(['to_price' => 3.8])]));
         $this->assertNull(OddsMonitorDrops::identity($this->drop(['sect' => 'Totals', 'point' => 2.75, 'outcome' => 'Over'])));
         $identity = OddsMonitorDrops::identity($this->drop(['sect' => 'Totals', 'point' => 2.5, 'outcome' => 'Over']));
         $this->assertSame('2.5', $identity['market']);
@@ -174,6 +237,81 @@ class OddsMonitorTest extends TestCase
     public function test_data_endpoint_rejects_guests_before_reading_monitor_data(): void
     {
         $this->getJson('/football/betfair-odds/data')->assertForbidden()->assertJsonPath('access_required', true);
+    }
+
+    public function test_first_half_markets_keep_full_time_prices_and_history_separate(): void
+    {
+        $this->fixture('mapped', now()->addHour()->timestamp);
+        DB::table('pinnacle_betfair_events')->insert(['sport' => 'soccer', 'pinnacle_event_id' => 'pin-1', 'betfair_event_id' => 'mapped']);
+        foreach (['MATCH_ODDS' => ['Arsenal', 4.0], 'HALF_TIME' => ['Arsenal', 3.2], 'FIRST_HALF_GOALS_05' => ['Over 0.5 Goals', 1.4], 'FIRST_HALF_GOALS_15' => ['Over 1.5 Goals', 2.8]] as $type => [$runner, $odds]) {
+            FootballMarket::create(['selection_key' => $type, 'football_match_unique_key' => 'fixture-mapped', 'market_type' => $type,
+                'payload' => ['marketType' => $type, 'runner' => $runner, 'backOdds' => $odds]]);
+        }
+        $drops = [$this->drop(), $this->drop(['period' => 1, 'from_price' => 3.9, 'to_price' => 3.2, 'alert_key' => 'half']),
+            $this->drop(['period' => 1, 'sect' => 'Totals', 'outcome' => 'Over', 'point' => 0.5, 'from_price' => 1.5, 'to_price' => 1.4, 'alert_key' => 'half-total'])];
+        app(OddsMonitorDrops::class)->capture($drops);
+        foreach (['first-match' => ['home', 3.2], 'first-0.5' => ['over', 1.4], 'first-1.5' => ['over', 2.8]] as $market => [$side, $price]) {
+            $data = app(OddsMonitorSnapshot::class)->snapshot('today', $market, 'league', 'UTC');
+            $this->assertEquals($price, $data['matches'][0]['cells'][$side]['betfair']['current']);
+            $this->assertContains($market, $data['markets']);
+        }
+        $half = app(OddsMonitorSnapshot::class)->snapshot('today', 'first-match', 'league', 'UTC')['matches'][0]['cells']['home']['pinnacle'];
+        $this->assertEquals(3.9, $half['initial']);
+        $this->assertEquals(3.2, $half['current']);
+    }
+
+    public function test_all_platform_sports_are_isolated_and_expose_real_markets_and_original_provider_prices(): void
+    {
+        $history = app(OddsMonitorDrops::class);
+        foreach (OddsMonitorMarkets::SPORTS as $sport => [$prefix, $table, $provider]) {
+            DB::table($table.'_matches')->insert(['unique_key' => 'multi-'.$sport, 'betfair_match_id' => 'shared-id', 'team1' => 'Home United', 'team2' => 'Away City',
+                'tournament' => 'Test League', 'result_status' => 'Prematch', 'start_timestamp' => now()->addHour()->timestamp, 'payload' => '{}']);
+            foreach ([['MATCH_ODDS', 'Home United', 2.20, null], ['COMBINED_TOTAL', 'Over 210.5', 1.90, 210.5]] as $index => [$type, $runner, $odds, $line]) {
+                DB::table($table.'_markets')->insert(['selection_key' => $sport.'-'.$index, $table.'_match_unique_key' => 'multi-'.$sport, 'market_type' => $type,
+                    'payload' => json_encode(['marketType' => $type, 'runner' => $runner, 'backOdds' => $odds, 'handicap' => $line])]);
+            }
+            DB::table('pinnacle_betfair_events')->insert(['sport' => $provider, 'pinnacle_event_id' => 'pin-1', 'betfair_event_id' => 'shared-id']);
+            $first = $this->drop(['sport' => $provider, 'home' => 'Home United', 'away' => 'Away City', 'from_price' => 2.26, 'to_price' => 2.20, 'alert_key' => 'first-'.$sport]);
+            $second = array_replace($first, ['from_price' => 2.50, 'to_price' => 2.44, 'alerted' => now()->timestamp - 1, 'alert_key' => 'second-'.$sport]);
+            $history->capture([$first, $second]);
+            $data = app(OddsMonitorSnapshot::class)->snapshot('today', 'match', 'league', 'UTC', $sport);
+            $this->assertCount(1, $data['matches']);
+            $this->assertEquals(2.20, $data['matches'][0]['cells']['home']['betfair']['current']);
+            $pin = $data['matches'][0]['cells']['home']['pinnacle'];
+            $this->assertEquals(2.26, $pin['initial']);
+            $this->assertEquals(2.50, $pin['last_from']);
+            $this->assertEquals(2.44, $pin['current']);
+            if ($sport !== 'football') {
+                $this->assertContains('210.5', $data['markets']);
+                $total = app(OddsMonitorSnapshot::class)->snapshot('today', '210.5', 'time', 'UTC', $sport);
+                $this->assertEquals(1.90, $total['matches'][0]['cells']['over']['betfair']['current']);
+            }
+        }
+        $this->assertNull(OddsMonitorDrops::identity($this->drop(['sport' => 'horseracing'])));
+        $this->assertNull(OddsMonitorDrops::identity($this->drop(['sport' => 'greyhounds'])));
+        Http::assertNothingSent();
+    }
+
+    public function test_monitor_ingests_other_sports_without_changing_telegram_sport_filters(): void
+    {
+        $method = new \ReflectionMethod(ListenPinnodds::class, 'normalizeDrops');
+        $listener = app(ListenPinnodds::class);
+        $drop = $this->drop(['sport' => 'american-football']);
+        $this->assertSame([], $method->invoke($listener, [$drop], 'prematch'));
+        $normalized = $method->invoke($listener, [$drop], 'prematch', true);
+        $this->assertCount(1, $normalized);
+        $this->assertEquals(3.6, reset($normalized)['from_price']);
+        $this->assertSame([], $method->invoke($listener, [$this->drop(['sport' => 'horseracing'])], 'prematch', true));
+        $this->assertSame([], $method->invoke($listener, [$this->drop(['is_live' => true])], 'prematch', true));
+    }
+
+    public function test_sport_request_validation_rejects_racing_and_unsafe_table_names(): void
+    {
+        $customer = CustomerFactory::new()->create(['active_session_id' => session()->getId(), 'trial_ends_at' => now()->addDay()]);
+        $this->actingAs($customer, 'customers')->withCookie(config('session.cookie'), session()->getId())->withCredentials();
+        $this->getJson('/football/betfair-odds/data?sport=horseracing')->assertUnprocessable()->assertJsonValidationErrors('sport');
+        $this->getJson('/football/betfair-odds/data?sport=customers')->assertUnprocessable()->assertJsonValidationErrors('sport');
+        $this->getJson('/football/betfair-odds/data?sport=tennis&market=210.5')->assertOk()->assertJsonPath('sport', 'tennis');
     }
 
     public function test_focused_page_supports_both_languages_without_main_navigation(): void
