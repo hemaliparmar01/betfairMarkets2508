@@ -67,7 +67,7 @@ class OddsMonitorDrops
      */
     public function merge(array $states, array $drops): array
     {
-        usort($drops, static fn (array $a, array $b): int => ((int) ($a['alerted'] ?? 0) <=> (int) ($b['alerted'] ?? 0)) ?: ((float) ($a['monitor_received_at'] ?? 0) <=> (float) ($b['monitor_received_at'] ?? 0)));
+        usort($drops, static fn (array $a, array $b): int => isset($a['monitor_received_at'], $b['monitor_received_at']) ? (float) $a['monitor_received_at'] <=> (float) $b['monitor_received_at'] : 0);
         foreach ($drops as $drop) {
             $identity = self::identity($drop);
             $from = (float) ($drop['from_price'] ?? 0);
@@ -80,11 +80,6 @@ class OddsMonitorDrops
             $observed = (int) floor((float) ($drop['monitor_received_at'] ?? $at) * 1000);
             $revision = (string) ($drop['alert_key'] ?? hash('sha256', $key.'|'.$at.'|'.$from.'|'.$to));
             $state = $states[$key] ?? $identity + ['drop_start_odds' => $from, 'drop_start_at' => $at, 'drop_start_observed_at' => $observed, 'initial_odds' => $from, 'initial_at' => $at, 'initial_observed_at' => $observed, 'latest_at' => 0, 'observed_at' => 0, 'drop_id' => ''];
-            if ($at < $state['initial_at'] || ($at === (int) $state['initial_at'] && $observed < (float) ($state['initial_observed_at'] ?? $observed))) {
-                $state['initial_at'] = $at;
-                $state['initial_observed_at'] = $observed;
-                $state['initial_odds'] = $from;
-            }
             $startOdds = $this->startingOdds($state) ?? $from;
             $state += ['drop_start_odds' => $startOdds, 'drop_start_at' => $state['initial_at'], 'drop_start_observed_at' => $state['initial_observed_at']];
             if (($at < $state['drop_start_at'] || ($at === $state['drop_start_at'] && $observed < $state['drop_start_observed_at']))
@@ -133,7 +128,7 @@ class OddsMonitorDrops
     /** @param list<array<string, mixed>> $drops */
     public function capture(array $drops): void
     {
-        usort($drops, static fn (array $a, array $b): int => ((int) ($a['alerted'] ?? 0) <=> (int) ($b['alerted'] ?? 0)) ?: ((float) ($a['monitor_received_at'] ?? 0) <=> (float) ($b['monitor_received_at'] ?? 0)));
+        usort($drops, static fn (array $a, array $b): int => isset($a['monitor_received_at'], $b['monitor_received_at']) ? (float) $a['monitor_received_at'] <=> (float) $b['monitor_received_at'] : 0);
         $groups = [];
         $starts = [];
         foreach (OddsMonitorMarkets::SPORTS as [$prefix, $table, $providerSport]) {
@@ -190,12 +185,6 @@ for _, incoming in ipairs(cjson.decode(ARGV[1])) do
         state.drop_start_odds = incoming.last_drop_from
         state.drop_start_at = incoming.latest_at
         state.drop_start_observed_at = incoming.observed_at
-        changed = changed + 1
-    end
-    if incoming.initial_at < state.initial_at or (incoming.initial_at == state.initial_at and incoming.initial_observed_at < (state.initial_observed_at or incoming.initial_observed_at)) then
-        state.initial_at = incoming.initial_at
-        state.initial_observed_at = incoming.initial_observed_at
-        state.initial_odds = incoming.initial_odds
         changed = changed + 1
     end
     if not encoded or incoming.latest_at > state.latest_at or (incoming.latest_at == state.latest_at and incoming.observed_at >= state.observed_at and incoming.drop_id ~= state.drop_id) then

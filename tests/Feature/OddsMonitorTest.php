@@ -63,13 +63,16 @@ class OddsMonitorTest extends TestCase
         $first = $this->drop();
         $second = $this->drop(['from_price' => 3.3, 'to_price' => 3.1, 'alerted' => now()->timestamp - 5,
             'monitor_received_at' => now()->timestamp - 5, 'alert_key' => 'second']);
+        $pure = (new OddsMonitorDrops)->merge([], [$second]);
+        $pure = (new OddsMonitorDrops)->merge($pure, [$first]);
+        $this->assertEquals(3.3, reset($pure)['initial_odds']);
         app(OddsMonitorDrops::class)->capture([$second]);
         (new OddsMonitorDrops)->capture([$first]);
         (new OddsMonitorDrops)->capture([$second, $first]);
         $states = (new OddsMonitorDrops)->positions(now()->startOfDay()->timestamp, now()->addDay()->endOfDay()->timestamp);
         $this->assertCount(1, $states);
         $state = reset($states);
-        $this->assertEquals(3.6, $state['initial_odds']);
+        $this->assertEquals(3.3, $state['initial_odds']);
         $this->assertEquals(3.1, $state['latest_odds']);
         $this->assertSame('second', $state['drop_id']);
         $this->assertEquals(3.6, (new OddsMonitorDrops)->startingOdds($state));
@@ -130,9 +133,9 @@ class OddsMonitorTest extends TestCase
         foreach (['2.5', '3.5'] as $market) {
             $quote = app(OddsMonitorSnapshot::class)->snapshot('today', $market, 'league', 'UTC')['matches'][0]['cells']['over']['pinnacle'];
             $this->assertNotNull($quote);
-            $this->assertSame(2.50, $quote['from']);
+            $this->assertSame(2.26, $quote['from']);
             $this->assertSame(2.44, $quote['current']);
-            $this->assertGreaterThan($quote['current'], $quote['from']);
+            $this->assertLessThan($quote['current'], $quote['from']);
         }
         Http::assertNothingSent();
     }
@@ -233,6 +236,25 @@ class OddsMonitorTest extends TestCase
         $this->assertEquals(3.6, $quote['from']);
         $this->assertEquals(3.1, $quote['current']);
         $this->assertNull($data['matches'][0]['cells']['away']['pinnacle']);
+        Http::assertNothingSent();
+    }
+
+    public function test_pinnacle_snapshot_keeps_first_received_baseline_after_repeat_drops_and_rebound(): void
+    {
+        $this->fixture('locked', now()->addHour()->timestamp);
+        DB::table('pinnacle_betfair_events')->insert(['sport' => 'soccer', 'pinnacle_event_id' => 'pin-1', 'betfair_event_id' => 'locked']);
+        $history = new OddsMonitorDrops;
+        $history->capture([$this->drop()]);
+        $later = $this->drop(['from_price' => 3.3, 'to_price' => 3.1, 'alerted' => now()->timestamp - 5, 'alert_key' => 'later']);
+        $history->capture([$later]);
+        $rebound = $this->drop(['from_price' => 4.0, 'to_price' => 3.9, 'alerted' => now()->timestamp - 1, 'alert_key' => 'rebound']);
+        $history->capture([$rebound]);
+        $data = app(OddsMonitorSnapshot::class)->snapshot('today', 'match', 'league', 'UTC');
+        $quote = $data['matches'][0]['cells']['home']['pinnacle'];
+        $this->assertSame(3.6, $quote['initial']);
+        $this->assertSame(3.6, $quote['from']);
+        $this->assertSame(3.9, $quote['current']);
+        $this->assertSame(4.0, $quote['last_from']);
         Http::assertNothingSent();
     }
 

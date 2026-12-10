@@ -115,7 +115,8 @@ class OddsMonitorSnapshot
             if ($from === null) {
                 continue;
             }
-            $pin[(string) $drop['bf_event_id']][$identity['selection']] = ['initial' => (float) $position['initial_odds'], 'last_from' => (float) ($position['last_drop_from'] ?? $drop['from_price']), 'from' => $from, 'current' => (float) $position['latest_odds'],
+            $initial = (float) $position['initial_odds'];
+            $pin[(string) $drop['bf_event_id']][$identity['selection']] = ['initial' => $initial, 'last_from' => (float) ($position['last_drop_from'] ?? $drop['from_price']), 'from' => $initial, 'current' => (float) $position['latest_odds'],
                 'at' => (int) $position['latest_at'], 'revision' => $position['drop_id']];
         }
         if ($sport === 'football' && $unmatched !== [] && config('services.sportsmeld.key')) {

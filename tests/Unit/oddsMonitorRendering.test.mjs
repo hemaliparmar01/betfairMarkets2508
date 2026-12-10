@@ -45,6 +45,7 @@ test('all seven midnight games render and survive refresh with reordered rows', 
     const tooltip = new Element(); const now = Date.now()/1000;
     const names = ['Arsenal','Dortmund','LASK','Lens','Liverpool','PSV','Stuttgart'];
     const matches = names.map((home,index) => ({id:String(36364340+index), home,away:'Opponent',time:'01:30',league:'UEFA Champions League',country:index===2?'':'Europe',league_key:index===2?'|UEFA':'Europe|UEFA',remove_at:now+3600,cells:{home:{},draw:{},away:{}}}));
+    matches[0].cells.home = {betfair:{from:3,current:3.65},pinnacle:{initial:3,last_from:3.3,current:3.1}};
     let next = {server_time:now,date:'2026-12-10',timezone:'Asia/Kolkata',matches,markets:['match'],feed:{state:'live'}};
     let tick;
     const document = {hidden:false,referrer:'',documentElement:new Element(),createElement:tag=>new Element(tag),getElementById:id=>id==='oddsMonitor'?root:id==='oddsMonitorLabels'?labels:tooltip,addEventListener() {}};
@@ -54,6 +55,11 @@ test('all seven midnight games render and survive refresh with reordered rows', 
     const rendered = () => body.children.filter(node => node.dataset.eventId).map(node=>node.dataset.eventId);
     assert.deepEqual(rendered(),matches.map(match=>match.id));
     assert.match(nodes.summary.textContent,/7 matches/);
+    const quoteRows = body.children.find(node=>node.dataset.eventId===matches[0].id).children[2].firstChild.children;
+    assert.equal(quoteRows[0].dataset.history,'3.00 → 3.65');
+    assert.equal(quoteRows[1].dataset.history,'3.00 → 3.10');
+    assert.equal(quoteRows[1].children[2].textContent,'↑');
+    assert.equal(quoteRows[1].className.includes('pin-drop'),false);
     next = {...next,matches:[...matches].reverse()};
     tick(); await settle(); await settle();
     assert.deepEqual(rendered(),[...matches].reverse().map(match=>match.id));

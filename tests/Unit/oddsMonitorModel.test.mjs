@@ -61,3 +61,9 @@ test('both directions retain the original quote, never a subsequent step', () =>
  assert.equal(history({from:1.01,current:1.05}),'1.01 → 1.05');
  assert.equal(history({from:3,current:3}),'3.00 → 3.00');
 });
+
+test('drop highlighting compares with the locked baseline rather than a rebound step', () => {
+ assert.equal(isPinnacleDrop({initial:2.26,last_from:2.5,current:2.44}),false);
+ assert.equal(isPinnacleDrop({initial:3.6,last_from:3.3,current:3.1}),true);
+ assert.equal(pinnacleHistory({initial:2.26,last_from:2.5,current:2.44},{}),'2.26 → 2.44');
+});

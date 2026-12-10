@@ -15,7 +15,7 @@ export function leagueBlocks(matches) {
     });
 }
 
-export const isPinnacleDrop = quote => Boolean(quote && Number.isFinite(Number(quote.last_from ?? quote.from)) && Number.isFinite(Number(quote.current)) && Number(quote.current) > 1 && Number(quote.last_from ?? quote.from) > Number(quote.current));
+export const isPinnacleDrop = quote => Boolean(quote && movement({from: quote.initial, current: quote.current}) === 'down');
 
 const historyPrice = value => {
     if (price(value) === '—') return '—';

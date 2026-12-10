@@ -93,7 +93,7 @@ if (root) {
         return { node, value, arrow, lay, quote: null };
     };
     const paintQuote = (view, quote, pinnacle = false) => {
-        if (pinnacle && !isPinnacleDrop(quote)) quote = null;
+        if (pinnacle && price(quote?.current) === '—') quote = null;
         const text = price(quote?.current);
         if (view.value.textContent !== text) view.value.textContent = text;
         const direction = movement(pinnacle && quote ? { ...quote, from: quote.initial } : quote);
@@ -106,9 +106,10 @@ if (root) {
         else { delete view.node.dataset.history; view.node.removeAttribute('tabindex'); }
         if (view.lay) view.lay.textContent = quote?.lay ? `${labels.lay} ${price(quote.lay)}` : '';
         if (pinnacle) {
-            view.node.classList.toggle('pin-drop', Boolean(quote));
+            view.node.classList.toggle('pin-drop', isPinnacleDrop(quote));
             view.node.classList.toggle('pin-empty', !quote);
-            if (newDrop(view.quote, quote)) {
+            if (!isPinnacleDrop(quote)) view.node.classList.remove('new-drop');
+            if (isPinnacleDrop(quote) && newDrop(view.quote, quote)) {
                 view.node.classList.remove('new-drop');
                 void view.node.offsetWidth;
                 view.node.classList.add('new-drop');
