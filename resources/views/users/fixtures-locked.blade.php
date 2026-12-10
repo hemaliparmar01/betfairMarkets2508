@@ -3,9 +3,13 @@
 @section('title', __('Fixtures · BF Markets'))
 
 @section('content')
+    @php($monitorSeo = request()->routeIs('football.betfair-odds') ? app(\App\Services\OddsMonitorSeo::class)->metadata() : null)
     @include('users.layout.sports')
     <section class="my-4 min-w-0" data-fixtures-locked aria-labelledby="fixturesHeading">
-        <h1 id="fixturesHeading" class="mb-3 text-xl font-extrabold text-[var(--text-brand-70)] dark:text-[var(--text-on-primary)]">{{ __('Fixtures') }}</h1>
+        <h1 id="fixturesHeading" class="mb-3 text-xl font-extrabold text-[var(--text-brand-70)] dark:text-[var(--text-on-primary)]">{{ $monitorSeo['heading'] ?? __('Fixtures') }}</h1>
+        @if ($monitorSeo)
+            <p class="mb-4 text-sm text-[rgb(var(--text-muted))]">{{ $monitorSeo['intro'] }}</p>
+        @endif
         <div class="mb-4 rounded-xl border border-[var(--border-control)] bg-[var(--surface-control)] p-4 text-sm text-[rgb(var(--text-main))] dark:bg-[rgb(var(--surface-soft))]" role="status">
             <p>{{ __('Log in with an active trial or subscription to view fixtures and odds.') }}</p>
             <div class="mt-3 flex flex-wrap gap-3 font-semibold">

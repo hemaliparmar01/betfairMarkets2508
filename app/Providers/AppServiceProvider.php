@@ -6,6 +6,7 @@ use App\Events\FootballSportsScoreUpdated;
 use App\Jobs\ProcessAlert;
 use App\Services\BasketballMatchCache;
 use App\Services\FootballMatchCache;
+use App\Services\OddsMonitorSeo;
 use App\Services\TennisMatchCache;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Http\Request;
@@ -46,6 +47,26 @@ class AppServiceProvider extends ServiceProvider
             Limit::perHour(3)->by('contact-email:'.hash('sha256', strtolower(trim(is_string($request->input('email')) ? $request->input('email') : '')))),
         ]);
 
+        RateLimiter::for('account-access', static fn (Request $request): array => [
+            Limit::perMinute(10)->by('account-ip:'.$request->ip()),
+            Limit::perHour(60)->by('account-hour:'.$request->ip()),
+            Limit::perMinute(5)->by('account-identity:'.hash('sha256', strtolower(trim(is_string($request->input('identity')) ? $request->input('identity') : '')).'|'.$request->ip())),
+        ]);
+        RateLimiter::for('account-messages', static function (Request $request): array {
+            $email = strtolower(trim(is_string($request->input('email')) ? $request->input('email') : ''));
+            $mobile = is_string($request->input('mobile')) ? preg_replace('/[^0-9]/', '', $request->input('mobile')) : '';
+            $country = is_string($request->input('country_code')) ? strtoupper(trim($request->input('country_code'))) : '';
+            $phone = $mobile !== '' ? $country.'|'.$mobile : '';
+            $recipient = $email !== '' ? 'email:'.$email : ($phone !== '' ? 'phone:'.$phone
+                : 'pending:'.($request->session()->get('customer_login_otp.customer_id') ?? $request->session()->get('customer_verification.customer_id') ?? $request->ip()));
+
+            return [
+                Limit::perMinute(5)->by('message-minute:'.$request->ip()),
+                Limit::perHour(20)->by('message-hour:'.$request->ip()),
+                Limit::perHour(5)->by('message-recipient:'.hash('sha256', $recipient)),
+            ];
+        });
+
         $this->shareCheckAuthSubscription();
         View::composer(['users.layout.main', 'admin.dashboard.index'], static function ($view): void {
             $branding = request()->attributes->get('branding');
@@ -66,8 +87,13 @@ class AppServiceProvider extends ServiceProvider
             }
             $view->with('branding', $branding);
         });
-        View::composer('users.layout.main', static function ($view): void {
+        View::composer(['users.layout.main', 'users.sports.football.odds-monitor'], static function ($view): void {
             $route = request()->route()?->getName();
+            if ($route === 'football.betfair-odds') {
+                $view->with('seo', app(OddsMonitorSeo::class)->metadata());
+
+                return;
+            }
             $page = config('app.seo_pages')[$route] ?? null;
             $fixtureSport = match ($route) {
                 'football.home' => 'Football', 'tennis.home' => 'Tennis', 'basketball.home' => 'Basketball', 'cricket.home' => 'Cricket',

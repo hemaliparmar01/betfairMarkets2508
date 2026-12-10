@@ -212,7 +212,7 @@ class SubscriptionService
             throw ValidationException::withMessages(['payment' => 'The confirmed payment does not match the subscription.']);
         }
         DB::transaction(function () use ($subscription, $eventId, $paymentId, $amount, $currency, $paidAt, $periodEnd): void {
-            $customer = Customer::query()->whereKey($subscription->customer_id)->lockForUpdate()->firstOrFail();
+            $customer = Customer::withTrashed()->whereKey($subscription->customer_id)->lockForUpdate()->firstOrFail();
             $record = CustomerSubscriptions::query()->whereKey($subscription->id)->lockForUpdate()->firstOrFail();
             if (SubscriptionPayment::query()->where('event_id', $eventId)->orWhere(function ($query) use ($record, $paymentId): void {
                 $query->where('gateway', $record->gateway)->where('provider_payment_id', $paymentId);

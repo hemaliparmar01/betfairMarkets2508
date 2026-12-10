@@ -217,6 +217,7 @@
                             <div data-login-panel="password" {{ (session('active_login_tab') ?? (session('login_otp_mobile') || old('mobile') ? 'otp' : 'password')) !== 'password' ? 'hidden' : '' }}>
                                 <form method="POST" action="{{ route('login.store') }}" class="space-y-5">
                                     @csrf
+                                    @include('users.partials.form-protection', ['action' => 'login'])
                                     <input type="hidden" name="device_id">
                                     <input type="hidden" name="fingerprint_hash">
                                     <input type="hidden" name="timezone">
@@ -274,6 +275,7 @@
                             <div data-login-panel="otp" {{ (session('active_login_tab') ?? (session('login_otp_mobile') || old('mobile') ? 'otp' : 'password')) !== 'otp' ? 'hidden' : '' }}>
                                 <form method="POST" action="{{ route('login.mobile.send-code') }}" class="space-y-5">
                                     @csrf
+                                    @include('users.partials.form-protection', ['action' => 'login_otp'])
                                     <input type="hidden" name="device_id">
                                     <input type="hidden" name="fingerprint_hash">
                                     <input type="hidden" name="timezone">

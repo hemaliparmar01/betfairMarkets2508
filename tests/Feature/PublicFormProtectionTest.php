@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Mail\Events\MessageSending;
+use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
@@ -153,5 +154,108 @@ class PublicFormProtectionTest extends TestCase
                     ->assertSee('data-action="'.$action.'"', false)->assertSee('challenges.cloudflare.com/turnstile/v0/api.js', false)->assertDontSee('private-test-key');
             }
         }
+    }
+
+    public function test_all_public_account_message_and_login_routes_reject_missing_captcha_before_side_effects(): void
+    {
+        Mail::fake();
+        foreach (['/login', '/admin/login', '/forgot-password', '/login/mobile/send-code', '/login/mobile/resend-code', '/verify-email/resend'] as $index => $path) {
+            $this->withServerVariables(['REMOTE_ADDR' => '192.0.2.'.($index + 1)])
+                ->postJson($path, [])->assertUnprocessable()->assertJsonValidationErrors('form_protection');
+        }
+        Http::assertNothingSent();
+        Mail::assertNothingSent();
+        $this->assertDatabaseCount('customers', 0);
+    }
+
+    public function test_action_bound_tokens_cannot_be_reused_on_another_login_or_email_form(): void
+    {
+        $this->verifyResponse();
+        $this->postJson('/forgot-password', ['email' => 'visitor@example.test', 'cf-turnstile-response' => 'contact-token'])
+            ->assertUnprocessable()->assertJsonValidationErrors('form_protection');
+        Mail::fake();
+        Mail::assertNothingSent();
+    }
+
+    public function test_password_reset_recipient_limit_is_shared_across_rotating_ip_addresses(): void
+    {
+        config(['services.turnstile.enabled' => false]);
+        Mail::fake();
+        for ($attempt = 1; $attempt <= 5; $attempt++) {
+            $this->withServerVariables(['REMOTE_ADDR' => '192.0.2.'.$attempt])
+                ->postJson('/forgot-password', ['email' => 'target@example.test'])->assertRedirect();
+        }
+        $this->withServerVariables(['REMOTE_ADDR' => '192.0.2.100'])
+            ->postJson('/forgot-password', ['email' => ' TARGET@example.test '])->assertStatus(429);
+        Mail::assertNothingSent();
+    }
+
+    public function test_login_attempts_are_limited_even_with_randomized_identities(): void
+    {
+        config(['services.turnstile.enabled' => false]);
+        for ($attempt = 1; $attempt <= 10; $attempt++) {
+            $this->postJson('/login', ['identity' => 'random'.$attempt])->assertUnprocessable();
+        }
+        $this->postJson('/login', ['identity' => 'different'])->assertStatus(429)->assertHeader('Retry-After');
+    }
+
+    public function test_guest_cannot_read_arbitrary_redis_keys_through_the_debug_route(): void
+    {
+        $this->getJson('/get-cache-data/secret-key')->assertUnauthorized();
+        $this->get('/get-cache-data/secret-key')->assertRedirect(route('admin.logins.index'));
+    }
+
+    public function test_newly_protected_forms_render_their_matching_captcha_action(): void
+    {
+        $this->get('/login')->assertOk()->assertSee('data-action="login"', false)->assertSee('data-action="login_otp"', false);
+        $this->get('/forgot-password')->assertOk()->assertSee('data-action="password_reset"', false);
+        $this->get('/admin/login')->assertOk()->assertSee('data-action="admin_login"', false);
+    }
+
+    public function test_missing_keys_fail_closed_and_never_send_email(): void
+    {
+        config(['services.turnstile.secret_key' => null]);
+        Mail::fake();
+        $this->postJson('/contact-us', $this->contact())->assertUnprocessable()->assertJsonValidationErrors('form_protection');
+        $this->postJson('/register', ['cf-turnstile-response' => 'token'])->assertUnprocessable()->assertJsonValidationErrors('form_protection');
+        $this->assertDatabaseCount('contact_messages', 0);
+        $this->assertDatabaseCount('customers', 0);
+        Mail::assertNothingSent();
+        Http::assertNothingSent();
+    }
+
+    public function test_valid_recovery_captcha_reaches_normal_flow_without_enumerating_unknown_accounts(): void
+    {
+        $this->verifyResponse(['action' => 'password_reset']);
+        Mail::fake();
+        $this->post('/forgot-password', ['email' => 'unknown@example.test', 'cf-turnstile-response' => 'recovery-token'])
+            ->assertRedirect()->assertSessionHasNoErrors();
+        Mail::assertNothingSent();
+        Http::assertSentCount(1);
+    }
+
+    public function test_deployment_check_detects_disabled_captcha_without_sending_email_or_exposing_keys(): void
+    {
+        Mail::fake();
+        config(['services.turnstile.enabled' => false]);
+        $this->artisan('security:forms-check')->assertFailed();
+        Mail::assertNothingSent();
+        Http::assertNothingSent();
+    }
+
+    public function test_deployment_check_passes_with_persistent_cache_and_all_protected_routes_without_exposing_secrets(): void
+    {
+        config(['cache.default' => 'file']);
+        $status = Artisan::call('security:forms-check');
+        $output = Artisan::output();
+        $this->assertSame(0, $status);
+        $this->assertStringNotContainsString('private-test-key', $output);
+        $this->assertStringNotContainsString('public-test-key', $output);
+        $checks = json_decode($output, true, flags: JSON_THROW_ON_ERROR);
+        $this->assertTrue($checks['persistent_cache']);
+        $this->assertTrue($checks['cache_add_verified']);
+        $this->assertCount(9, $checks['protected_routes']);
+        $this->assertNotContains(false, $checks['protected_routes']);
+        Http::assertNothingSent();
     }
 }

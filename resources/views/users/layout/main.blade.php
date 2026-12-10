@@ -1,14 +1,7 @@
 <!DOCTYPE html>
 <html lang="{{ str_replace('_', '-', app()->getLocale()) }}" class="scroll-smooth">
 <head>
-    <!-- Google Tag Manager -->
-    <script async src="https://www.googletagmanager.com/gtm.js?id=GTM-NHQJ3KC5"></script>
-    <script>
-        window.dataLayer = window.dataLayer || [];
-        function gtag() { dataLayer.push(arguments); }
-        gtag('js', new Date());
-    </script>
-    <!-- End Google Tag Manager -->
+    @include('users.partials.google-tag-manager-head')
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="csrf-token" content="{{ csrf_token() }}">
@@ -16,19 +9,26 @@
     <title>{{ $seo['title'] ?? trim($__env->yieldContent('title', __('BF Markets · Data Terminal'))) }}</title>
     <meta name="robots" content="{{ $seo['robots'] }}">
     <link rel="canonical" href="{{ $seo['canonical'] }}">
+    @if (! empty($seo['keywords']))
+        <meta name="keywords" content="{{ $seo['keywords'] }}">
+    @endif
     @if ($seo['description'])
         <meta name="description" content="{{ $seo['description'] }}">
         <meta property="og:title" content="{{ $seo['title'] ?? trim($__env->yieldContent('title')) }}">
-        <meta property="og:description" content="{{ $seo['description'] }}">
+        <meta property="og:description" content="{{ $seo['social_description'] ?? $seo['description'] }}">
         <meta property="og:type" content="website">
         <meta property="og:url" content="{{ $seo['canonical'] }}">
-        <meta property="og:site_name" content="BF Markets Analytics">
+        <meta property="og:site_name" content="{{ $seo['site_name'] ?? 'BF Markets Analytics' }}">
         <meta property="og:locale" content="{{ app()->isLocale('ka') ? 'ka_GE' : 'en_US' }}">
         <meta property="og:image" content="{{ $seo['image'] }}">
+        @if (! empty($seo['image_width']))
+            <meta property="og:image:width" content="{{ $seo['image_width'] }}">
+            <meta property="og:image:height" content="{{ $seo['image_height'] }}">
+        @endif
         <meta property="og:image:alt" content="BF Markets Analytics">
         <meta name="twitter:card" content="summary_large_image">
         <meta name="twitter:title" content="{{ $seo['title'] ?? trim($__env->yieldContent('title')) }}">
-        <meta name="twitter:description" content="{{ $seo['description'] }}">
+        <meta name="twitter:description" content="{{ $seo['twitter_description'] ?? $seo['description'] }}">
         <meta name="twitter:image" content="{{ $seo['image'] }}">
         <meta name="twitter:url" content="{{ $seo['canonical'] }}">
     @endif
@@ -65,6 +65,7 @@
     </script>
 </head>
 <body class="min-w-0 max-[480px]:!px-2 max-[480px]:!pt-2 [&_a]:cursor-pointer [&_button:enabled]:cursor-pointer @if (request()->routeIs('cricket.*', 'icehockey.*', 'americanfootball.*', 'baseball.*', 'basketball.*', 'tennis.*', 'greyhounds.*', 'horseracing.*')) [&_select]:cursor-pointer [&_summary]:cursor-pointer @endif">
+    @include('users.partials.google-tag-manager-body')
     <script>
         try {
             if (localStorage.getItem('bf-markets-theme') === 'dark') {
@@ -127,5 +128,6 @@
     @auth('customers')
         <div id="alert-popup-container" data-popups-url="{{ route('notifications.popups') }}" data-since="{{ now()->timestamp }}" data-customer-id="{{ auth('customers')->id() }}" data-popup-enabled="{{ auth('customers')->user()->popup_enabled ?? true ? '1' : '0' }}" data-preferences-url="{{ route('notifications.update') }}" class="pointer-events-none fixed right-4 top-4 z-[11000] flex w-[min(420px,calc(100%-2rem))] flex-col gap-3" aria-live="polite"></div>
     @endauth
+@include('users.partials.session-access-guard')
 </body>
 </html>

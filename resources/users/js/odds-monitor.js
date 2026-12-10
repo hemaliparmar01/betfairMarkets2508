@@ -203,12 +203,28 @@ if (root) {
         if (container.dataset.version === key) return;
         container.dataset.version = key;
         const title = element('span', 'filter-label', labels.markets);
-        const buttons = markets.map(market => {
+        const totalLines = state.sport === 'basketball' ? markets.filter(market => Number.isFinite(Number(market)) && Number(market) > 0) : [];
+        const buttons = markets.filter(market => !totalLines.includes(market)).map(market => {
             const button = element('button', `market-btn${state.market === market ? ' active' : ''}`, marketLabel(market));
             button.type = 'button'; button.dataset.market = market;
             button.setAttribute('aria-pressed', String(state.market === market));
             return button;
         });
+        if (totalLines.length) {
+            const select = element('select', `market-btn market-select${totalLines.includes(state.market) ? ' active' : ''}`);
+            select.dataset.totalMarket = '';
+            select.setAttribute('aria-label', labels.total);
+            const placeholder = element('option', '', labels.total);
+            placeholder.value = ''; placeholder.disabled = true;
+            select.append(placeholder);
+            for (const line of totalLines) {
+                const option = element('option', '', marketLabel(line));
+                option.value = line; select.append(option);
+            }
+            select.value = totalLines.includes(state.market) ? state.market : '';
+            const matchIndex = buttons.findIndex(button => button.dataset.market === 'match');
+            buttons.splice(matchIndex + 1, 0, select);
+        }
         container.replaceChildren(title, ...buttons);
     };
     async function refresh() {
@@ -229,6 +245,12 @@ if (root) {
             if (!response.ok) throw new Error('snapshot unavailable');
             const next = await response.json();
             if (version !== generation || active.signal.aborted) return;
+            if (state.sport === 'basketball' && Number.isFinite(Number(state.market)) && !next.markets.includes(state.market)) {
+                marketTabs(next.markets);
+                const matchButton = [...root.querySelectorAll('[data-market]')].find(button => button.dataset.market === 'match');
+                changeFilter('market', 'match', matchButton);
+                return;
+            }
             payload = next; clockOffset = next.server_time * 1000 - Date.now();
             root.querySelector('[data-timezone]').textContent = next.timezone;
             marketTabs(next.markets); render(); status();
@@ -246,12 +268,9 @@ if (root) {
         if (scheduled || document.hidden || stopped) return;
         scheduled = setTimeout(() => { scheduled = null; refresh(); }, 150);
     }
-    root.addEventListener('click', event => {
-        const button = event.target.closest('[data-day],[data-sort],[data-market],[data-sport]');
-        if (!button) return;
-        const kind = button.hasAttribute('data-sport') ? 'sport' : button.hasAttribute('data-day') ? 'day' : button.hasAttribute('data-sort') ? 'sort' : 'market';
-        if (state[kind] === button.dataset[kind]) return;
-        state[kind] = button.dataset[kind]; generation++;
+    const changeFilter = (kind, value, button = null) => {
+        if (state[kind] === value) return;
+        state[kind] = value; generation++;
         if (kind === 'sport') {
             state.market = 'match';
             marketTabs(state.sport === 'football' ? ['match','0.5','1.5','2.5','3.5','4.5','btts','first-match','first-0.5','first-1.5'] : ['match']);
@@ -259,8 +278,25 @@ if (root) {
         request?.abort(); request = null; pending = false;
         clearTimeout(removalTimer); hideTooltip();
         root.querySelectorAll(`[data-${kind}]`).forEach(node => { const on = node === button; node.classList.toggle('active', on); node.setAttribute('aria-pressed', String(on)); });
+        if (kind === 'market') {
+            const select = root.querySelector('[data-total-market]');
+            if (select) {
+                select.value = [...select.children].some(option => option.value === value) ? value : '';
+                select.classList.toggle('active', select.value !== '');
+            }
+        }
         if (kind !== 'sort') { payload = null; rows.clear(); headers.clear(); body.replaceChildren(); }
         columns(); refresh();
+    };
+    root.addEventListener('click', event => {
+        const button = event.target.closest('[data-day],[data-sort],[data-market],[data-sport]');
+        if (!button) return;
+        const kind = button.hasAttribute('data-sport') ? 'sport' : button.hasAttribute('data-day') ? 'day' : button.hasAttribute('data-sort') ? 'sort' : 'market';
+        changeFilter(kind, button.dataset[kind], button);
+    });
+    root.addEventListener('change', event => {
+        const select = event.target.closest('[data-total-market]');
+        if (select && select.value && [...select.children].some(option => option.value === select.value)) changeFilter('market', select.value);
     });
     const recovery = setInterval(refresh, 5000);
     document.addEventListener('visibilitychange', () => { if (!document.hidden) { if (payload) render(); refresh(); } });

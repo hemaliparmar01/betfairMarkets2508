@@ -18,9 +18,10 @@ class Element {
     insertBefore(node, cursor) { node.remove(); const index = cursor ? this.children.indexOf(cursor) : this.children.length; assert.ok(index >= 0); this.children.splice(index, 0, node); node.parent = this; }
     setAttribute(key, value) { this.attributes[key] = value; }
     removeAttribute(key) { delete this.attributes[key]; }
+    hasAttribute(key) { return key.startsWith('data-') ? key.slice(5).replace(/-([a-z])/g, (_, letter) => letter.toUpperCase()) in this.dataset : key in this.attributes; }
     addEventListener(type, callback) { (this.listeners[type] ??= []).push(callback); }
     contains(node) { return this === node || this.children.some(child => child.contains(node)); }
-    closest(selector) { if (selector === 'tr' && this.tag === 'tr') return this; if (selector === '.table-wrapper' && this.className.includes('table-wrapper')) return this; return this.parent?.closest(selector) ?? null; }
+    closest(selector) { if (selector.split(',').some(part => part.startsWith('[data-') && this.hasAttribute(part.slice(1, -1)))) return this; if (selector === 'tr' && this.tag === 'tr') return this; if (selector === '.table-wrapper' && this.className.includes('table-wrapper')) return this; return this.parent?.closest(selector) ?? null; }
     querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
     querySelectorAll(selector) {
         const matches = node => selector.startsWith('.') ? node.className.split(' ').includes(selector.slice(1))
@@ -64,4 +65,66 @@ test('all seven midnight games render and survive refresh with reordered rows', 
     tick(); await settle(); await settle();
     assert.deepEqual(rendered(),[...matches].reverse().map(match=>match.id));
     assert.equal(new Set(rendered()).size,7);
+});
+
+test('Basketball groups all totals into one dropdown and applies the exact selected line', async () => {
+    const root = new Element(); root.dataset.source = 'https://example.test/football/betfair-odds/data';
+    const wrapper = new Element(); wrapper.className = 'table-wrapper';
+    const table = new Element('table'), body = new Element('tbody'), head = new Element('thead');
+    body.dataset.tableBody = ''; head.dataset.tableHead = ''; table.append(head, body); wrapper.append(table); root.append(wrapper);
+    const nodes = {};
+    for (const name of ['feed-state','summary','theme-toggle','back','timezone','markets']) {
+        const node = new Element(); node.dataset[name.replace(/-([a-z])/g, (_, letter) => letter.toUpperCase())] = ''; nodes[name] = node; root.append(node);
+    }
+    const sports = {};
+    for (const sport of ['football','basketball']) { const button = new Element('button'); button.dataset.sport = sport; sports[sport] = button; root.append(button); }
+    const labels = new Element(); labels.textContent = JSON.stringify({time:'Time',match:'Match',markets:'Markets',loading:'Loading',count:'matches',matchOdds:'Match Odds (1X2)',matchOddsTwoWay:'Match Odds (1/2)',total:'Over/Under',over:'Over',under:'Under'});
+    const tooltip = new Element(); const now = Date.now()/1000;
+    const lines = Array.from({length:141},(_,index)=>String(120.5+index));
+    let activeLines = [...lines];
+    const requests = []; let tick;
+    const document = {hidden:false,referrer:'',documentElement:new Element(),createElement:tag=>new Element(tag),getElementById:id=>id==='oddsMonitor'?root:id==='oddsMonitorLabels'?labels:tooltip,addEventListener(){}};
+    const source = (await readFile(new URL('../../resources/users/js/odds-monitor.js',import.meta.url),'utf8')).replace(/^import .*;\n/,'').replaceAll('import.meta.env.VITE_REVERB_APP_KEY','false');
+    vm.runInNewContext(source,{...model,document,window:{addEventListener(){}},location:{origin:'https://example.test'},localStorage:{setItem(){}},Map,Set,URL,Date,JSON,Math,AbortController,setInterval:callback=>{tick=callback;return 1;},clearInterval(){},setTimeout(){return 1;},clearTimeout(){},fetch:async url=>{
+        requests.push(new URL(url));
+        return {ok:true,status:200,json:async()=>({server_time:now,date:'2026-12-10',timezone:'Asia/Tbilisi',matches:[],markets:url.searchParams.get('sport')==='basketball'?['match',...activeLines]:['match','0.5'],feed:{state:'live'}})};
+    }});
+    await settle(); await settle();
+    assert.equal(nodes.markets.querySelector('[data-total-market]'),null);
+    root.listeners.click[0]({target:sports.basketball}); await settle(); await settle();
+    let select = nodes.markets.querySelector('[data-total-market]');
+    assert.ok(select);
+    assert.equal(nodes.markets.querySelectorAll('[data-market]').length,1);
+    assert.deepEqual(select.children.slice(1).map(option=>option.value),lines);
+    assert.equal(select.value,'');
+    select.value='221.5'; root.listeners.change[0]({target:select}); await settle(); await settle();
+    assert.equal(requests.at(-1).searchParams.get('market'),'221.5');
+    assert.equal(requests.at(-1).searchParams.get('sport'),'basketball');
+    select = nodes.markets.querySelector('[data-total-market]');
+    assert.equal(select.value,'221.5');
+    assert.equal(select.className.includes('active'),true);
+    assert.deepEqual(head.firstChild.children.map(cell=>cell.textContent),['Time','Match','Over 221.5','Under 221.5']);
+    tick(); await settle(); await settle();
+    assert.equal(nodes.markets.querySelector('[data-total-market]'),select);
+    activeLines = activeLines.filter(line=>line!=='221.5');
+    tick(); await settle(); await settle();
+    assert.equal(requests.at(-1).searchParams.get('market'),'match');
+    assert.equal(nodes.markets.querySelector('[data-total-market]').value,'');
+    assert.equal(nodes.markets.querySelector('[data-total-market]').children.some(option=>option.value==='221.5'),false);
+    activeLines.push('303.5');
+    tick(); await settle(); await settle();
+    assert.equal(nodes.markets.querySelector('[data-total-market]').children.some(option=>option.value==='303.5'),true);
+    activeLines = [];
+    tick(); await settle(); await settle();
+    assert.equal(nodes.markets.querySelector('[data-total-market]'),null);
+    activeLines = ['203.5'];
+    tick(); await settle(); await settle();
+    assert.deepEqual(nodes.markets.querySelector('[data-total-market]').children.slice(1).map(option=>option.value),['203.5']);
+    const match = nodes.markets.querySelector('[data-market]');
+    root.listeners.click[0]({target:match}); await settle(); await settle();
+    assert.equal(requests.at(-1).searchParams.get('market'),'match');
+    assert.equal(nodes.markets.querySelector('[data-total-market]').value,'');
+    root.listeners.click[0]({target:sports.football}); await settle(); await settle();
+    assert.equal(nodes.markets.querySelector('[data-total-market]'),null);
+    assert.equal(nodes.markets.querySelectorAll('[data-market]').length,2);
 });

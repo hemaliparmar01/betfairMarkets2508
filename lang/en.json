@@ -2460,5 +2460,22 @@
     "Days are added to the current expiry, or from now if expired.": "Days are added to the current expiry, or from now if expired.",
     "Leave this field empty": "Leave this field empty",
     "Unable to submit this form. Please try again.": "Unable to submit this form. Please try again.",
-    "Please complete the security check and try again.": "Please complete the security check and try again."
+    "Please complete the security check and try again.": "Please complete the security check and try again.",
+    "Delete selected": "Delete selected",
+    "Select records on this page.": "Select records on this page.",
+    "Select all on this page": "Select all on this page",
+    "Select record": "Select record",
+    "Delete selected customers and revoke all their access?": "Delete selected customers and revoke all their access?",
+    "Delete this customer and revoke all access?": "Delete this customer and revoke all access?",
+    "Permanently delete selected contact messages?": "Permanently delete selected contact messages?",
+    "Permanently delete this contact message?": "Permanently delete this contact message?",
+    "Delete Robertbug spam (:count)": "Delete Robertbug spam (:count)",
+    "Permanently delete all :count Robertbug messages across all pages?": "Permanently delete all :count Robertbug messages across all pages?",
+    "Customer deleted and access revoked.": "Customer deleted and access revoked.",
+    ":count customers deleted and access revoked.": ":count customers deleted and access revoked.",
+    "Contact message deleted.": "Contact message deleted.",
+    ":count contact messages deleted.": ":count contact messages deleted.",
+    "Some selected customers are no longer available. Refresh and try again.": "Some selected customers are no longer available. Refresh and try again.",
+    "Cancel recurring subscriptions before deleting these customers.": "Cancel recurring subscriptions before deleting these customers.",
+    "The spam count changed. Refresh and confirm again.": "The spam count changed. Refresh and confirm again."
 }

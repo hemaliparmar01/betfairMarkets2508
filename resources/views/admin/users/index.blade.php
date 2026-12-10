@@ -90,10 +90,13 @@
                     </div>
                 </form>
 
+                @include('admin.components.bulk-delete', ['formId' => 'bulk-customers', 'bulkRoute' => 'admin.users.bulk-destroy', 'confirmation' => 'Delete selected customers and revoke all their access?'])
+
                 <div class="overflow-x-auto">
                     <table class="min-w-full divide-y divide-[var(--border-slate-100)]">
                         <thead class="theme-bg-surface-soft">
                             <tr>
+                                <th class="px-5 py-4"><input type="checkbox" form="bulk-customers" data-bulk-all aria-label="{{ __('Select all on this page') }}"></th>
                                 <th class="px-5 py-4 text-left text-xs font-bold uppercase tracking-[0.16em] theme-text-muted">{{ __('User') }}</th>
                                 <th class="px-5 py-4 text-left text-xs font-bold uppercase tracking-[0.16em] theme-text-muted">{{ __('Mobile') }}</th>
                                 <th class="px-5 py-4 text-left text-xs font-bold uppercase tracking-[0.16em] theme-text-muted">{{ __('Country') }}</th>
@@ -136,6 +139,7 @@
                                 @endphp
 
                                 <tr class="transition hover:bg-[var(--surface-slate-50)]">
+                                    <td class="px-5 py-5"><input type="checkbox" form="bulk-customers" name="ids[]" value="{{ $customer->id }}" data-bulk-checkbox aria-label="{{ __('Select record') }} #{{ $customer->id }}"></td>
                                     <td class="px-5 py-5">
                                         <div class="flex items-center gap-3">
                                             @if ($customer->avatar_path)
@@ -233,11 +237,17 @@
                                             class="inline-flex rounded-xl px-4 py-2 text-xs font-semibold theme-panel-subtle">
                                             {{ __('Edit / Activate / Extend') }}
                                         </a>
+                                        <form method="POST" action="{{ route('admin.users.destroy', $customer) }}" class="mt-2" data-confirm="{{ __('Delete this customer and revoke all access?') }}" onsubmit="return window.confirm(this.dataset.confirm)">
+                                            @csrf
+                                            @method('DELETE')
+                                            <input type="hidden" name="confirm" value="1">
+                                            <button class="rounded-xl px-4 py-2 text-xs font-semibold theme-chip-danger-strong">{{ __('Delete') }}</button>
+                                        </form>
                                     </td>
                                 </tr>
                             @empty
                                 <tr>
-                                    <td colspan="8" class="px-5 py-10 text-center text-sm theme-text-muted">
+                                    <td colspan="9" class="px-5 py-10 text-center text-sm theme-text-muted">
                                         {{ __('No users found.') }}
                                     </td>
                                 </tr>

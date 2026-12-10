@@ -17,10 +17,12 @@ use App\Http\Controllers\Users\HorseRacing\HorseRacingController;
 use App\Http\Controllers\Users\IceHockey\IceHockeyController;
 use App\Http\Controllers\Users\MarketActivityQuoteController;
 use App\Http\Controllers\Users\NotificationController;
+use App\Http\Controllers\Users\SessionStatusController;
 use App\Http\Controllers\Users\StaticPageController;
 use App\Http\Controllers\Users\SubscriptionController;
 use App\Http\Controllers\Users\SubscriptionPaymentController;
 use App\Http\Controllers\Users\Tennis\TennisController;
+use App\Http\Middleware\Admin\AuthMiddleware;
 use App\Http\Middleware\EnsureFixtureAccess;
 use App\Http\Middleware\ProtectPublicForm;
 use App\Services\CustomerAuthService;
@@ -55,26 +57,27 @@ Route::post('auth/infobip/delivery/{messageId}', [AuthController::class, 'smsDel
 
 Route::middleware('guest:customers')->group(function () {
     Route::get('login', [AuthController::class, 'login'])->name('login');
-    Route::post('login/mobile/send-code', [AuthController::class, 'sendLoginCode'])->middleware('throttle:5,1')->name('login.mobile.send-code');
+    Route::post('login/mobile/send-code', [AuthController::class, 'sendLoginCode'])->middleware(['throttle:account-messages', ProtectPublicForm::class.':login_otp'])->name('login.mobile.send-code');
     Route::get('login/mobile/verification', [AuthController::class, 'loginCode'])->name('login.mobile.verification');
     Route::post('login/mobile/verify-code', [AuthController::class, 'verifyLoginCode'])->middleware('throttle:10,1')->name('login.mobile.verify-code');
-    Route::post('login/mobile/resend-code', [AuthController::class, 'resendLoginCode'])->middleware('throttle:5,1')->name('login.mobile.resend-code');
+    Route::post('login/mobile/resend-code', [AuthController::class, 'resendLoginCode'])->middleware(['throttle:account-messages', ProtectPublicForm::class.':resend'])->name('login.mobile.resend-code');
     Route::get('forgot-password', [AuthController::class, 'forgotPassword'])->name('customers.password.request');
-    Route::post('forgot-password', [AuthController::class, 'sendPasswordReset'])->middleware('throttle:5,1')->name('customers.password.email');
+    Route::post('forgot-password', [AuthController::class, 'sendPasswordReset'])->middleware(['throttle:account-messages', ProtectPublicForm::class.':password_reset'])->name('customers.password.email');
     Route::get('reset-password/{token}', [AuthController::class, 'resetPassword'])->name('customers.password.reset');
     Route::post('reset-password', [AuthController::class, 'updatePassword'])->middleware('throttle:10,1')->name('customers.password.update');
     Route::get('register', [AuthController::class, 'register'])->name('register');
     Route::get('verify-email', [AuthController::class, 'verification'])->name('customers.verification');
     Route::post('verify-email', [AuthController::class, 'verifyEmail'])->middleware('throttle:20,10')->name('customers.verification.verify');
-    Route::post('verify-email/resend', [AuthController::class, 'resendVerification'])->middleware('throttle:5,60')->name('customers.verification.resend');
-    Route::post('login', [AuthController::class, 'authenticate'])->name('login.store');
+    Route::post('verify-email/resend', [AuthController::class, 'resendVerification'])->middleware(['throttle:account-messages', ProtectPublicForm::class.':resend'])->name('customers.verification.resend');
+    Route::post('login', [AuthController::class, 'authenticate'])->middleware(['throttle:account-access', ProtectPublicForm::class.':login'])->name('login.store');
     Route::post('register', [AuthController::class, 'store'])->middleware(['throttle:registration-forms', ProtectPublicForm::class.':register'])->name('register.store');
-    Route::post('login/logout-previous-sessions', [AuthController::class, 'confirmLogin'])->name('login.sessions.confirm');
+    Route::post('login/logout-previous-sessions', [AuthController::class, 'confirmLogin'])->middleware('throttle:account-access')->name('login.sessions.confirm');
     // Route::post('login', [AuthController::class, 'authenticate'])->middleware('throttle:30,1')->name('login.store');
     // Route::post('register', [AuthController::class, 'store'])->middleware('throttle:5,60')->name('register.store');
     // Route::post('login/logout-previous-sessions', [AuthController::class, 'confirmLogin'])->middleware('throttle:10,1')->name('login.sessions.confirm');
     Route::post('login/cancel', [AuthController::class, 'cancelLogin'])->name('login.sessions.cancel');
 });
+Route::get('auth/session-status', SessionStatusController::class)->middleware('auth:customers')->name('customers.session-status');
 Route::post('logout', [AuthController::class, 'logout'])->middleware('auth:customers')->name('logout');
 Route::post('broadcasting/auth/batch', BroadcastAuthBatchController::class)
     ->middleware(['auth:customers', 'throttle:120,1'])->name('broadcasting.auth.batch');
@@ -286,6 +289,6 @@ Route::get('get-cache-data/{cacheKey}', function ($cacheKey) {
             dump($match);
         }
     }
-})->name('get-cache-data');
+})->middleware(AuthMiddleware::class)->name('get-cache-data');
 
 Route::get('/open-chart', BetfairChartController::class)->name('betfair.chart');

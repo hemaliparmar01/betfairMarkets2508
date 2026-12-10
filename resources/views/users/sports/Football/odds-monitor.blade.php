@@ -1,7 +1,7 @@
 @php
     $ka = app()->isLocale('ka');
     $copy = $ka ? [
-        'title' => 'ბეთფეირის კუშები & პინაკლეს ვარდნები',
+        'title' => 'ბეთფეირის კუშები და პინაკლეს ვარდნები',
         'subtitle' => 'ბეთფეირის კოეფიციენტების მონიტორინგი და პინაკლეს ვარდნებთან შედარება',
         'back' => 'უკან', 'theme' => 'მუქი / ნათელი რეჟიმი', 'date' => 'თარიღი:', 'today' => 'დღეს', 'tomorrow' => 'ხვალ',
         'sort' => 'დალაგება:', 'league' => 'ლიგის მიხედვით', 'timeSort' => 'დროის მიხედვით', 'markets' => 'მარკეტები:',
@@ -29,15 +29,17 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="csrf-token" content="{{ csrf_token() }}">
     <meta name="color-scheme" content="light dark">
-    <title>{{ $copy['title'] }}</title>
+    @include('users.partials.odds-monitor-seo')
+    @include('users.partials.google-tag-manager-head')
     <script>try { if (localStorage.getItem('bf-markets-theme') === 'dark') document.documentElement.dataset.theme = 'dark'; } catch (_) {}</script>
     @vite(['resources/users/css/odds-monitor.css', 'resources/users/js/odds-monitor.js'])
 </head>
 <body>
+@include('users.partials.google-tag-manager-body')
 <main id="oddsMonitor" class="monitor" data-source="{{ route('football.betfair-odds.data') }}">
     <header class="page-title">
         <a class="back-link" href="{{ route('football.home') }}" data-back>← {{ $copy['back'] }}</a>
-        <h1>{{ $copy['title'] }}</h1>
+        <h1>{{ $seo['heading'] }}</h1>
         <p>{{ $copy['subtitle'] }}</p>
         <div class="live-indicator" role="status" aria-live="polite" data-feed-state>{{ $copy['loading'] }}</div>
         <button type="button" class="theme-toggle" data-theme-toggle aria-label="{{ $copy['theme'] }}" aria-pressed="false">☾</button>
@@ -76,8 +78,18 @@
         </table>
     </div>
     <p class="monitor-status" data-summary aria-live="polite"></p>
+    <section class="monitor-intro">
+        <p>{{ $seo['intro'] }}</p>
+        <form method="POST" action="{{ route('locale.update') }}" class="monitor-language" aria-label="{{ $ka ? 'ენა' : 'Language' }}">
+            @csrf
+            <input type="hidden" name="return_to" value="{{ route('football.betfair-odds', absolute: false) }}">
+            <button type="submit" name="locale" value="en" class="filter-btn {{ $ka ? '' : 'active' }}" aria-pressed="{{ $ka ? 'false' : 'true' }}">EN</button>
+            <button type="submit" name="locale" value="ka" class="filter-btn {{ $ka ? 'active' : '' }}" aria-pressed="{{ $ka ? 'true' : 'false' }}">KA</button>
+        </form>
+    </section>
 </main>
 <div class="odds-tooltip" role="tooltip" id="oddsMonitorTooltip" hidden></div>
 <script id="oddsMonitorLabels" type="application/json">{!! json_encode($copy, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_AMP | JSON_HEX_QUOT) !!}</script>
+@include('users.partials.session-access-guard')
 </body>
 </html>

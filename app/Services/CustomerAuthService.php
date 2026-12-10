@@ -718,6 +718,15 @@ class CustomerAuthService
         $guard = Auth::guard('customers');
         $customer = $guard->user();
         if ($customer !== null) {
+            $customer = Customer::query()->find($customer->getAuthIdentifier());
+            if ($customer === null) {
+                $this->logout($request, false);
+
+                return $request->expectsJson()
+                    ? response()->json(['message' => __('Please log in again.')], 401)
+                    : redirect()->route('login');
+            }
+            $guard->setUser($customer);
             if (! $customer->is_verified && ! $customer->is_blocked && ! $customer->is_suspended) {
                 $customerId = (int) $customer->getAuthIdentifier();
                 $this->logout($request);

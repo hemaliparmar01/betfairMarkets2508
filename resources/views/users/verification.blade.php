@@ -126,6 +126,7 @@
 
                                     <form method="POST" action="{{ route($isLoginOtp ? 'login.mobile.resend-code' : 'customers.verification.resend') }}" class="mt-3">
                                         @csrf
+                                        @include('users.partials.form-protection', ['action' => 'resend'])
                                         <input type="hidden" name="user_id" value="{{ $customer->id }}">
                                         <input type="hidden" name="verification_via" value="{{ $verification_via }}">
                                         <button type="submit" class="rounded-2xl px-4 py-3 text-sm font-semibold theme-panel-subtle">

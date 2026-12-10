@@ -201,3 +201,10 @@ button:focus-visible, a:focus-visible, [tabindex]:focus-visible { outline:2px so
 @keyframes monitorLoaderSpin { to { transform:rotate(360deg); } }
 
 .odds-tooltip { white-space:pre-line; line-height:1.6; }
+
+.market-select { width: 224px; max-width: 100%; min-height: 35px; padding-right: 32px; }
+.market-select option { background-color: var(--btn-bg); color: var(--btn-text); }
+.market-select:focus-visible { outline: 2px solid var(--btn-active-bg); outline-offset: 2px; }
+
+.monitor-intro { border-top: 1px solid var(--border-color); padding: 20px; color: var(--text-muted); font-size: 13px; line-height: 1.7; }
+.monitor-language { display: flex; gap: 8px; margin-top: 16px; }

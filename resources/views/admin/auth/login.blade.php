@@ -41,6 +41,7 @@
 
                     <form method="POST" action="{{ route('admin.login') }}" class="space-y-4">
                         @csrf
+                        @include('users.partials.form-protection', ['action' => 'admin_login'])
 
                         <div>
                             <label for="email" class="mb-1.5 block text-sm font-medium text-[var(--text-slate-700)]">

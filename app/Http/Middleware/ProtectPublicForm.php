@@ -26,6 +26,7 @@ class ProtectPublicForm
         }
         if (config('services.turnstile.enabled')) {
             if (! is_string($token) || $token === '' || strlen($token) > 2048
+                || Cache::has('turnstile:used:'.hash('sha256', $token))
                 || ! $this->turnstile->verify($token, $action, (string) $request->ip())
                 || ! Cache::add('turnstile:used:'.hash('sha256', $token), true, 300)) {
                 throw ValidationException::withMessages(['form_protection' => __('Please complete the security check and try again.')]);

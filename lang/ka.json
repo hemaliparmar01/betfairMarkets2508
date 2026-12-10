@@ -2465,5 +2465,22 @@
     "Days are added to the current expiry, or from now if expired.": "დღეები ემატება მიმდინარე ვადის დასრულების თარიღს, ხოლო თუ ვადა გასულია — მიმდინარე მომენტიდან.",
     "Leave this field empty": "ეს ველი ცარიელი დატოვეთ",
     "Unable to submit this form. Please try again.": "ფორმის გაგზავნა ვერ მოხერხდა. სცადეთ ხელახლა.",
-    "Please complete the security check and try again.": "გთხოვთ, გაიაროთ უსაფრთხოების შემოწმება და სცადოთ ხელახლა."
+    "Please complete the security check and try again.": "გთხოვთ, გაიაროთ უსაფრთხოების შემოწმება და სცადოთ ხელახლა.",
+    "Delete selected": "არჩეულის წაშლა",
+    "Select records on this page.": "აირჩიეთ ჩანაწერები ამ გვერდზე.",
+    "Select all on this page": "ყველას მონიშვნა ამ გვერდზე",
+    "Select record": "ჩანაწერის მონიშვნა",
+    "Delete selected customers and revoke all their access?": "წაიშალოს არჩეული მომხმარებლები და გაუუქმდეთ ყველა წვდომა?",
+    "Delete this customer and revoke all access?": "წაიშალოს მომხმარებელი და გაუუქმდეს ყველა წვდომა?",
+    "Permanently delete selected contact messages?": "სამუდამოდ წაიშალოს არჩეული შეტყობინებები?",
+    "Permanently delete this contact message?": "სამუდამოდ წაიშალოს ეს შეტყობინება?",
+    "Delete Robertbug spam (:count)": "Robertbug სპამის წაშლა (:count)",
+    "Permanently delete all :count Robertbug messages across all pages?": "სამუდამოდ წაიშალოს Robertbug-ის ყველა :count შეტყობინება ყველა გვერდიდან?",
+    "Customer deleted and access revoked.": "მომხმარებელი წაიშალა და წვდომა გაუუქმდა.",
+    ":count customers deleted and access revoked.": ":count მომხმარებელი წაიშალა და წვდომა გაუუქმდა.",
+    "Contact message deleted.": "შეტყობინება წაიშალა.",
+    ":count contact messages deleted.": ":count შეტყობინება წაიშალა.",
+    "Some selected customers are no longer available. Refresh and try again.": "ზოგი არჩეული მომხმარებელი აღარ არის ხელმისაწვდომი. განაახლეთ გვერდი და სცადეთ ხელახლა.",
+    "Cancel recurring subscriptions before deleting these customers.": "მომხმარებლების წაშლამდე გააუქმეთ მათი ავტომატურად განახლებადი გამოწერები.",
+    "The spam count changed. Refresh and confirm again.": "სპამის რაოდენობა შეიცვალა. განაახლეთ გვერდი და ხელახლა დაადასტურეთ."
 }

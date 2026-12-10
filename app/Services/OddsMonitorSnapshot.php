@@ -96,6 +96,7 @@ class OddsMonitorSnapshot
             unset($drop);
         }
         $pin = [];
+        $pinnacleLines = [];
         $unmatched = [];
         foreach ($mapped as $drop) {
             $identity = OddsMonitorDrops::identity($drop);
@@ -108,11 +109,17 @@ class OddsMonitorSnapshot
                 continue;
             }
             $position = $positions[$identity['position_key']] ?? null;
-            if ($position === null || $identity['market'] !== $market) {
+            if ($position === null) {
                 continue;
             }
             $from = $this->drops->startingOdds($position);
             if ($from === null) {
+                continue;
+            }
+            if ($sport === 'basketball' && isset($entries[(string) $drop['bf_event_id']]) && is_numeric($identity['market'])) {
+                $pinnacleLines[(string) $drop['bf_event_id']][] = $identity['market'];
+            }
+            if ($identity['market'] !== $market) {
                 continue;
             }
             $initial = (float) $position['initial_odds'];
@@ -155,6 +162,7 @@ class OddsMonitorSnapshot
                     $runners[] = json_decode($runner->payload, true) ?? [];
                 }
             }
+            $basketballTotals = [];
             if ($sport !== 'football') {
                 foreach ($runners as $runner) {
                     $runnerType = $runner['marketType'] ?? '';
@@ -168,9 +176,28 @@ class OddsMonitorSnapshot
                         $line = preg_match('/^(?:over|under)\s+\+?(\d+(?:\.\d+)?)/i', $runner['runner'] ?? '', $parts) ? $parts[1] : ($runner['handicap'] ?? null);
                     }
                     if (is_numeric($line) && (float) $line > 0 && (float) $line <= 1000) {
-                        $availableMarkets[] = rtrim(rtrim(number_format((float) $line, 4, '.', ''), '0'), '.');
+                        $line = rtrim(rtrim(number_format((float) $line, 4, '.', ''), '0'), '.');
+                        if ($sport === 'basketball') {
+                            $basketballTotals[$line][] = $runner;
+                        } else {
+                            $availableMarkets[] = $line;
+                        }
                     }
                 }
+            }
+            if ($sport === 'basketball') {
+                foreach ($basketballTotals as $line => $lineRunners) {
+                    foreach (['over', 'under'] as $side) {
+                        $candidates = array_values(array_filter($lineRunners, fn (array $runner): bool => ! in_array($runner['market_status'] ?? 'OPEN', ['SUSPENDED', 'CLOSED'], true)
+                            && $this->selection($runner, $side, $entry)));
+                        $candidates = BetfairFootballTotals::preferDedicated($candidates, OddsMonitorMarkets::type((string) $line));
+                        if (count($candidates) === 1 && $this->quote($candidates[0]) !== null) {
+                            $availableMarkets[] = (string) $line;
+                            break;
+                        }
+                    }
+                }
+                array_push($availableMarkets, ...($pinnacleLines[$id] ?? []));
             }
             $runners = array_values(array_filter($runners, static fn (array $runner): bool => OddsMonitorMarkets::matches($runner, $market, $sport)
                 && ! in_array($runner['market_status'] ?? 'OPEN', ['SUSPENDED', 'CLOSED'], true)));
@@ -186,6 +213,9 @@ class OddsMonitorSnapshot
                 }
                 $cells[$side] = ['betfair' => count($candidates) === 1 ? $this->quote($candidates[0]) : null, 'pinnacle' => $pin[$id][$side] ?? null];
             }
+            if ($sport === 'basketball' && is_numeric($market) && ! array_filter($cells, static fn (array $cell): bool => $cell['betfair'] !== null || $cell['pinnacle'] !== null)) {
+                continue;
+            }
             $country = (string) ($entry['tournament_country'] ?? $entry['country'] ?? '');
             $league = (string) ($entry['tournament'] ?? '');
             if ($sport === 'football') {
@@ -200,6 +230,12 @@ class OddsMonitorSnapshot
         usort($matches, static fn (array $a, array $b): int => ($sort === 'time' ? ($a['starts_at'] <=> $b['starts_at']) : 0)
             ?: ($a['priority'] <=> $b['priority']) ?: ($sort === 'league' ? strcmp($a['league_key'], $b['league_key']) : 0)
             ?: ($a['starts_at'] <=> $b['starts_at']) ?: strcmp($a['id'], $b['id']));
+
+        if ($sport === 'basketball') {
+            $lines = array_values(array_unique(array_filter($availableMarkets, 'is_numeric')));
+            sort($lines, SORT_NUMERIC);
+            $availableMarkets = array_merge(array_values(array_filter($availableMarkets, static fn (string $value): bool => ! is_numeric($value))), $lines);
+        }
 
         return ['markets' => array_values(array_unique($availableMarkets)), 'sport' => $sport, 'sides' => OddsMonitorMarkets::sides($market, $sport), 'date' => $date->toDateString(), 'timezone' => $timezone, 'server_time' => now()->timestamp, 'matches' => $matches,
             'feed' => racingFeedHealth('prematch'), 'pinnacle_feed' => $payload['feeds']['prematch'] ?? ['status' => 'waiting']];

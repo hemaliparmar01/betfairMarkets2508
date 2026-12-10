@@ -3,8 +3,10 @@
 namespace App\Http\Controllers\Admin\Users;
 
 use App\Http\Controllers\Controller;
+use App\Http\Requests\Admin\BulkDeleteRequest;
 use App\Models\Customer;
 use App\Models\Subscriptions;
+use App\Services\Admin\CustomerDeletionService;
 use App\Services\Admin\UserManagementService;
 use App\Services\CustomerAuthService;
 use Illuminate\Contracts\View\View;
@@ -112,6 +114,21 @@ class UsersController extends Controller
                 ->withInput()
                 ->with('error', __('Something went wrong while updating the user.'));
         }
+    }
+
+    public function destroy(Request $request, Customer $customer, CustomerDeletionService $deletion): RedirectResponse
+    {
+        $request->validate(['confirm' => ['required', 'accepted']]);
+        $deletion->delete([(int) $customer->id]);
+
+        return to_route('admin.users')->with('success', __('Customer deleted and access revoked.'));
+    }
+
+    public function bulkDestroy(BulkDeleteRequest $request, CustomerDeletionService $deletion): RedirectResponse
+    {
+        $count = $deletion->delete(array_map('intval', $request->validated('ids')));
+
+        return to_route('admin.users')->with('success', __(':count customers deleted and access revoked.', ['count' => $count]));
     }
 
     private function subscriptionRules(Request $request, bool $requirePlan = true): array

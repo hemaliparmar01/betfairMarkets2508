@@ -21,6 +21,7 @@
             @endif
             <form method="POST" action="{{ route('customers.password.email') }}" class="space-y-4">
                 @csrf
+                @include('users.partials.form-protection', ['action' => 'password_reset'])
                 <label class="betguru-label" for="email">{{ __('Email address') }}</label>
                 <input class="betguru-input" id="email" name="email" type="email" value="{{ old('email', $email ?? '') }}" autocomplete="email" required>
                 <button class="betguru-btn-primary" type="submit">{{ __('Send reset link') }}</button>

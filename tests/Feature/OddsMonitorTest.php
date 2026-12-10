@@ -377,4 +377,78 @@ class OddsMonitorTest extends TestCase
             $this->assertStringNotContainsString('<nav', $html);
         }
     }
+
+    private function basketballFixture(string $id, int $start): void
+    {
+        DB::table('basketball_matches')->insert(['unique_key' => 'basket-'.$id, 'betfair_match_id' => $id,
+            'team1' => 'Home United', 'team2' => 'Away City', 'tournament' => 'Basketball League',
+            'result_status' => 'Prematch', 'start_timestamp' => $start, 'payload' => '{}']);
+    }
+
+    private function basketballRunner(string $id, string $key, array $runner): void
+    {
+        DB::table('basketball_markets')->insert(['selection_key' => $key, 'basketball_match_unique_key' => 'basket-'.$id,
+            'market_type' => $runner['marketType'], 'payload' => json_encode($runner)]);
+    }
+
+    public function test_basketball_totals_only_include_renderable_open_quotes_for_the_selected_day(): void
+    {
+        $this->travelTo(CarbonImmutable::parse('2026-12-10T12:00:00Z'));
+        $this->basketballFixture('active', now()->addHour()->timestamp);
+        $this->basketballFixture('without-totals', now()->addHour()->timestamp);
+        $this->basketballFixture('expired', now()->subMinutes(4)->timestamp);
+        $this->basketballFixture('tomorrow', now()->addDay()->addHour()->timestamp);
+        foreach ([[201.5, 0, 'OPEN'], [202.5, null, 'OPEN'], [203.5, 'invalid', 'OPEN'],
+            [204.5, 1.9, 'CLOSED'], [205.5, 1.9, 'SUSPENDED'], [206.5, 1.95, 'OPEN'], [207.5, 2.05, 'OPEN'], [209.5, 1.01, 'OPEN']] as [$line, $odds, $status]) {
+            $this->basketballRunner('active', 'line-'.$line, ['marketType' => 'COMBINED_TOTAL', 'runner' => ($line === 206.5 ? 'Under ' : 'Over ').$line,
+                'backOdds' => $odds, 'market_status' => $status]);
+        }
+        foreach (['a', 'b'] as $key) {
+            $this->basketballRunner('active', 'ambiguous-'.$key, ['marketType' => 'OVER_UNDER_2085', 'runner' => 'Over 208.5', 'backOdds' => 2.0]);
+        }
+        foreach (['expired' => 210.5, 'tomorrow' => 211.5] as $id => $line) {
+            $this->basketballRunner($id, $id, ['marketType' => 'COMBINED_TOTAL', 'runner' => 'Over '.$line, 'backOdds' => 2.0]);
+        }
+        $monitor = app(OddsMonitorSnapshot::class);
+        $data = $monitor->snapshot('today', 'match', 'league', 'UTC', 'basketball');
+        $this->assertSame(['match', '206.5', '207.5', '209.5'], $data['markets']);
+        $selected = $monitor->snapshot('today', '206.5', 'league', 'UTC', 'basketball');
+        $this->assertCount(1, $selected['matches']);
+        $this->assertSame(1.95, $selected['matches'][0]['cells']['under']['betfair']['current']);
+        $this->assertNull($selected['matches'][0]['cells']['over']['betfair']);
+        $tomorrow = $monitor->snapshot('tomorrow', 'match', 'league', 'UTC', 'basketball');
+        $this->assertSame(['match', '211.5'], $tomorrow['markets']);
+    }
+
+    public function test_basketball_totals_appear_and_disappear_as_real_quotes_change(): void
+    {
+        $this->travelTo(CarbonImmutable::parse('2026-12-10T12:00:00Z'));
+        $this->basketballFixture('live-lines', now()->addHour()->timestamp);
+        $runner = ['marketType' => 'COMBINED_TOTAL', 'runner' => 'Over 203.5', 'backOdds' => 0];
+        $this->basketballRunner('live-lines', 'changing-line', $runner);
+        $monitor = app(OddsMonitorSnapshot::class);
+        $this->assertSame(['match'], $monitor->snapshot('today', 'match', 'league', 'UTC', 'basketball')['markets']);
+        foreach ([1 => 1.95, 2 => null] as $sequence => $odds) {
+            DB::table('basketball_markets')->where('selection_key', 'changing-line')->update(['payload' => json_encode(array_replace($runner, ['backOdds' => $odds]))]);
+            Cache::store('redis')->put('Betfair:processing:basketball', ['sequence' => $sequence], 60);
+            $data = $monitor->snapshot('today', 'match', 'league', 'UTC', 'basketball');
+            $this->assertSame($odds === null ? ['match'] : ['match', '203.5'], $data['markets']);
+        }
+    }
+
+    public function test_basketball_totals_with_only_a_real_pinnacle_quote_remain_available(): void
+    {
+        $this->travelTo(CarbonImmutable::parse('2026-12-10T12:00:00Z'));
+        $this->basketballFixture('pin-only', now()->addHour()->timestamp);
+        DB::table('pinnacle_betfair_events')->insert(['sport' => 'basketball', 'pinnacle_event_id' => 'pin-totals', 'betfair_event_id' => 'pin-only']);
+        $drop = $this->drop(['id' => 'pin-totals', 'sport' => 'basketball', 'home' => 'Home United', 'away' => 'Away City',
+            'sect' => 'Totals', 'point' => 220.5, 'outcome' => 'Over']);
+        app(OddsMonitorDrops::class)->capture([$drop]);
+        $monitor = app(OddsMonitorSnapshot::class);
+        $this->assertSame(['match', '220.5'], $monitor->snapshot('today', 'match', 'league', 'UTC', 'basketball')['markets']);
+        $data = $monitor->snapshot('today', '220.5', 'league', 'UTC', 'basketball');
+        $this->assertCount(1, $data['matches']);
+        $this->assertNull($data['matches'][0]['cells']['over']['betfair']);
+        $this->assertSame(3.3, $data['matches'][0]['cells']['over']['pinnacle']['current']);
+    }
 }
