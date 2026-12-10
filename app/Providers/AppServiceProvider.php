@@ -7,8 +7,11 @@ use App\Jobs\ProcessAlert;
 use App\Services\BasketballMatchCache;
 use App\Services\FootballMatchCache;
 use App\Services\TennisMatchCache;
+use Illuminate\Cache\RateLimiting\Limit;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\View;
@@ -33,6 +36,16 @@ class AppServiceProvider extends ServiceProvider
      */
     public function boot(): void
     {
+        RateLimiter::for('registration-forms', static fn (Request $request): array => [
+            Limit::perMinute(5)->by('register-minute:'.$request->ip()),
+            Limit::perHour(10)->by('register-hour:'.$request->ip()),
+        ]);
+        RateLimiter::for('contact-forms', static fn (Request $request): array => [
+            Limit::perMinute(3)->by('contact-minute:'.$request->ip()),
+            Limit::perHour(10)->by('contact-hour:'.$request->ip()),
+            Limit::perHour(3)->by('contact-email:'.hash('sha256', strtolower(trim(is_string($request->input('email')) ? $request->input('email') : '')))),
+        ]);
+
         $this->shareCheckAuthSubscription();
         View::composer(['users.layout.main', 'admin.dashboard.index'], static function ($view): void {
             $branding = request()->attributes->get('branding');

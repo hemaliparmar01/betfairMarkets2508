@@ -8,6 +8,7 @@ use App\Models\FootballMatch;
 use App\Services\OddsMonitorDrops;
 use App\Services\OddsMonitorMarkets;
 use App\Services\OddsMonitorSnapshot;
+use Carbon\CarbonImmutable;
 use Database\Factories\CustomerFactory;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Bus;
@@ -192,7 +193,7 @@ class OddsMonitorTest extends TestCase
     {
         $this->fixture('priced', now()->addHour()->timestamp);
         $runners = [
-            ['marketType' => 'MATCH_ODDS', 'runner' => 'Arsenal', 'backOdds' => 2.4, 'layOdds' => 2.5, 'previousBackOdds' => 2.6],
+            ['marketType' => 'MATCH_ODDS', 'runner' => 'Arsenal', 'backOdds' => 2.4, 'layOdds' => 2.5, 'previousBackOdds' => 2.6, 'monitor_matched_baseline' => ['version' => 1, 'odds' => 2.6, 'matched' => 20, 'observed_at' => now()->timestamp - 60]],
             ['marketType' => 'MATCH_ODDS', 'runner' => 'The Draw', 'backOdds' => 3.1],
             ['marketType' => 'MATCH_ODDS', 'runner' => 'Chelsea', 'backOdds' => 3.6],
             ['marketType' => 'ALT_TOTAL_GOALS', 'runner' => 'Over +1.5', 'backOdds' => 1.4],
@@ -209,6 +210,7 @@ class OddsMonitorTest extends TestCase
         $match = $monitor->snapshot('today', 'match', 'league', 'UTC')['matches'][0];
         $this->assertSame(2.4, $match['cells']['home']['betfair']['current']);
         $this->assertSame(2.6, $match['cells']['home']['betfair']['from']);
+        $this->assertNull($match['cells']['draw']['betfair']['from']);
         $this->assertNull($match['cells']['home']['pinnacle']);
         $total = $monitor->snapshot('today', '2.5', 'league', 'UTC')['matches'][0];
         $this->assertSame(1.9, $total['cells']['over']['betfair']['current']);
@@ -312,6 +314,34 @@ class OddsMonitorTest extends TestCase
         $this->getJson('/football/betfair-odds/data?sport=horseracing')->assertUnprocessable()->assertJsonValidationErrors('sport');
         $this->getJson('/football/betfair-odds/data?sport=customers')->assertUnprocessable()->assertJsonValidationErrors('sport');
         $this->getJson('/football/betfair-odds/data?sport=tennis&market=210.5')->assertOk()->assertJsonPath('sport', 'tennis');
+    }
+
+    public function test_midnight_champions_league_games_share_one_heading_despite_missing_country_metadata(): void
+    {
+        $this->travelTo(CarbonImmutable::parse('2026-12-09 18:22:45', 'UTC'));
+        $kickoff = CarbonImmutable::parse('2026-12-09 20:00:00', 'UTC')->timestamp;
+        $teams = [['Arsenal', 'Real Madrid'], ['Dortmund', 'Inter'], ['Lask Linz', 'Fenerbahce'], ['Lens', 'Bodo Glimt'], ['Liverpool', 'Porto'], ['PSV', 'Atletico Madrid'], ['Stuttgart', 'Lille']];
+        foreach ($teams as $index => [$home, $away]) {
+            FootballMatch::create(['unique_key' => 'midnight-'.$index, 'betfair_match_id' => 'game-'.$index, 'team1' => $home, 'team2' => $away,
+                'tournament' => 'UEFA Champions League', 'start_timestamp' => $kickoff, 'result_status' => 'Prematch',
+                'payload' => $index === 2 ? [] : ['tournament_country' => 'Europe']]);
+        }
+        FootballMatch::create(['unique_key' => 'other', 'betfair_match_id' => 'other', 'team1' => 'Peru', 'team2' => 'Panama',
+            'tournament' => 'Unranked Friendlies International', 'start_timestamp' => $kickoff + 3600, 'result_status' => 'Prematch', 'payload' => ['tournament_country' => 'World']]);
+        $monitor = app(OddsMonitorSnapshot::class);
+        foreach (['Asia/Tbilisi' => '00:00', 'Asia/Kolkata' => '01:30'] as $zone => $time) {
+            $data = $monitor->snapshot('tomorrow', 'match', 'league', $zone);
+            $games = array_slice($data['matches'], 0, 7);
+            $this->assertCount(7, $games);
+            $this->assertSame(['UEFA|UEFA Champions League'], array_values(array_unique(array_column($games, 'league_key'))));
+            $this->assertSame([$time], array_values(array_unique(array_column($games, 'time'))));
+            $this->assertSame(['game-0', 'game-1', 'game-2', 'game-3', 'game-4', 'game-5', 'game-6'], array_column($games, 'id'));
+            $this->assertSame('other', $data['matches'][7]['id']);
+        }
+        $this->travelTo(CarbonImmutable::parse('2026-12-09 20:01:00', 'UTC'));
+        $this->assertCount(8, $monitor->snapshot('today', 'match', 'league', 'Asia/Tbilisi')['matches']);
+        $this->travelTo(CarbonImmutable::parse('2026-12-09 20:03:00', 'UTC'));
+        $this->assertSame(['other'], array_column($monitor->snapshot('today', 'match', 'league', 'Asia/Tbilisi')['matches'], 'id'));
     }
 
     public function test_focused_page_supports_both_languages_without_main_navigation(): void

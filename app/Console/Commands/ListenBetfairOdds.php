@@ -835,7 +835,8 @@ class ListenBetfairOdds extends Command
             $runner['liquidity_book'] = $members[($runner['marketId'] ?? '').'_'.($runner['marketType'] ?? '')];
             $event['markets'][$index] = $runner;
             $key = $this->rowKey($runner);
-            $quote = array_intersect_key($runner, array_flip(['backOdds', 'backSize', 'layOdds', 'laySize', 'market_status', 'liquidity_session', 'liquidity_feed', 'liquidity_book']));
+            $quote = array_intersect_key($runner, array_flip(['backOdds', 'backSize', 'layOdds', 'laySize', 'matched', 'market_status', 'liquidity_session', 'liquidity_feed', 'liquidity_book']));
+            $quote['matched'] = $runner['matched'] ?? null;
             $points = $updates[$key] ?? [];
             $last = $points !== [] ? $points[array_key_last($points)] : null;
             unset($last['observed_at']);

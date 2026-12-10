@@ -351,7 +351,7 @@ class BetfairOddsInbox
                 $key = $this->rowKey($row);
                 $rowIndexes[$key] = $index;
                 if (! array_key_exists('_odds_updates', $event)) {
-                    $updates[$key] = [array_intersect_key($row, array_flip(['backOdds', 'backSize', 'layOdds', 'laySize', 'market_status', 'liquidity_session', 'liquidity_feed', 'liquidity_book'])) + ['observed_at' => $event['_received_at'] ?? $receivedAt]];
+                    $updates[$key] = [array_intersect_key($row, array_flip(['backOdds', 'backSize', 'layOdds', 'laySize', 'matched', 'market_status', 'liquidity_session', 'liquidity_feed', 'liquidity_book'])) + ['matched' => $row['matched'] ?? null, 'observed_at' => $event['_received_at'] ?? $receivedAt]];
                 }
                 if (isset($updates[$key][0])) {
                     $rows[$index] = array_replace($row, array_diff_key($updates[$key][0], ['observed_at' => true]));

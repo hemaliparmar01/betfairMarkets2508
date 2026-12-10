@@ -1367,12 +1367,15 @@ class SportsPipelineTest extends TestCase
         $listener = app(ListenBetfairOdds::class);
         $method = new ReflectionMethod($listener, 'bufferOddsEvent');
         $event = $this->betfair('Football');
+        $event['markets'][0]['matched'] = 0;
         $pending = $method->invoke($listener, [], $event, 100.0);
         $pending = $method->invoke($listener, $pending, $event, 101.0);
         $this->assertCount(1, array_values($pending['_odds_updates'])[0]);
         $event['markets'][0]['backOdds'] = 1.8;
+        $event['markets'][0]['matched'] = 20;
         $pending = $method->invoke($listener, $pending, $event, 102.0);
         $this->assertSame([2.0, 1.8], array_column(array_values($pending['_odds_updates'])[0], 'backOdds'));
+        $this->assertSame([0, 20], array_column(array_values($pending['_odds_updates'])[0], 'matched'));
         $event['markets'][0]['handicap'] = -1.5;
         $pending = $method->invoke($listener, $pending, $event, 103.0);
         $this->assertCount(2, $pending['_odds_updates']);

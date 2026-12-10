@@ -26,7 +26,7 @@ class ContactMessageRequest extends FormRequest
             'name' => ['required', 'string', 'max:100'],
             'email' => ['required', 'string', 'email', 'max:150'],
             'subject' => ['required', 'string', 'max:150'],
-            'message' => ['required', 'string'],
+            'message' => ['required', 'string', 'max:10000'],
         ];
     }
 }

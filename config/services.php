@@ -54,6 +54,13 @@ return [
         'sender' => env('INFOBIP_SENDER', 'BFMarkets'),
     ],
 
+    'turnstile' => [
+        'enabled' => env('TURNSTILE_ENABLED', filled(env('TURNSTILE_SITE_KEY')) || filled(env('TURNSTILE_SECRET_KEY'))),
+        'site_key' => env('TURNSTILE_SITE_KEY'),
+        'secret_key' => env('TURNSTILE_SECRET_KEY'),
+        'hostnames' => array_values(array_filter(array_map(static fn (string $host): string => strtolower(trim($host)), explode(',', env('TURNSTILE_HOSTNAMES', (string) parse_url(env('APP_URL', 'http://localhost'), PHP_URL_HOST)))))),
+    ],
+
     'sportsmeld' => [
         'key' => env('SPORTMEID'),
     ],

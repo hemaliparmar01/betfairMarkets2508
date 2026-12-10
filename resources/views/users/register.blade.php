@@ -286,6 +286,8 @@
                                     @enderror
                                 </div>
 
+                                @include('users.partials.form-protection', ['action' => 'register'])
+
                                 <button type="submit" class="betguru-btn-primary" data-submit-button>
                                     <svg data-submit-spinner hidden class="mr-2 h-5 w-5 animate-spin"
                                         xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">

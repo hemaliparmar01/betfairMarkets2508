@@ -22,6 +22,7 @@ use App\Http\Controllers\Users\SubscriptionController;
 use App\Http\Controllers\Users\SubscriptionPaymentController;
 use App\Http\Controllers\Users\Tennis\TennisController;
 use App\Http\Middleware\EnsureFixtureAccess;
+use App\Http\Middleware\ProtectPublicForm;
 use App\Services\CustomerAuthService;
 use Illuminate\Foundation\Http\Middleware\PreventRequestForgery;
 use Illuminate\Http\RedirectResponse;
@@ -67,7 +68,7 @@ Route::middleware('guest:customers')->group(function () {
     Route::post('verify-email', [AuthController::class, 'verifyEmail'])->middleware('throttle:20,10')->name('customers.verification.verify');
     Route::post('verify-email/resend', [AuthController::class, 'resendVerification'])->middleware('throttle:5,60')->name('customers.verification.resend');
     Route::post('login', [AuthController::class, 'authenticate'])->name('login.store');
-    Route::post('register', [AuthController::class, 'store'])->name('register.store');
+    Route::post('register', [AuthController::class, 'store'])->middleware(['throttle:registration-forms', ProtectPublicForm::class.':register'])->name('register.store');
     Route::post('login/logout-previous-sessions', [AuthController::class, 'confirmLogin'])->name('login.sessions.confirm');
     // Route::post('login', [AuthController::class, 'authenticate'])->middleware('throttle:30,1')->name('login.store');
     // Route::post('register', [AuthController::class, 'store'])->middleware('throttle:5,60')->name('register.store');
@@ -175,7 +176,7 @@ Route::post('/set-timezone', function (Request $request) {
 })->name('set-timezone');
 
 Route::get('contact-us', [ContactController::class, 'contact'])->name('contact-us');
-Route::post('contact-us', [ContactController::class, 'store'])->name('contact-us.store');
+Route::post('contact-us', [ContactController::class, 'store'])->middleware(['throttle:contact-forms', ProtectPublicForm::class.':contact'])->name('contact-us.store');
 Route::middleware('auth:customers')->group(function (): void {
     Route::get('subscriptions/status', [SubscriptionController::class, 'status'])->name('subscriptions.status');
     Route::get('notifications', [NotificationController::class, 'notifications'])->name('notifications');
@@ -253,7 +254,7 @@ Route::post('notifications/telegram/ltd-preview', function (Request $request) {
 Route::get('subscriptions', [SubscriptionController::class, 'subscriptions'])->name('subscriptions');
 Route::get('subscriptions-details', [SubscriptionController::class, 'getSubscriptions'])->name('checkout-single');
 Route::get('/guides/feature-request', [FeatureRequestController::class, 'featureRequest'])->name('feature-request');
-Route::post('/guides/feature-request', [FeatureRequestController::class, 'featureRequest'])->name('feature-request.store');
+Route::post('/guides/feature-request', [FeatureRequestController::class, 'featureRequest'])->middleware(['throttle:contact-forms', ProtectPublicForm::class.':contact'])->name('feature-request.store');
 Route::get('/guides/disclaimer', [StaticPageController::class, 'disclaimer'])->name('disclaimer');
 Route::get('/guides/privacy-policy', [StaticPageController::class, 'privacyPolicy'])->name('privacy-policy');
 Route::get('/guides/terms-of-service', [StaticPageController::class, 'termsOfService'])->name('terms-of-service');

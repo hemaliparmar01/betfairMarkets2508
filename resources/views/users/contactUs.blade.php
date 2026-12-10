@@ -156,6 +156,8 @@
                                 </div>
 
                                 <div class="pt-2">
+                                    @include('users.partials.form-protection', ['action' => 'contact'])
+
                                     <button
                                         type="submit"
                                         class="inline-flex w-full cursor-pointer items-center justify-center rounded-2xl bg-gradient-to-r from-[var(--surface-heading)] to-[var(--surface-primary)] px-6 py-3 text-sm font-semibold text-white shadow-sm transition hover:-translate-y-0.5 hover:brightness-110 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--border-primary)] sm:w-auto"

@@ -8,6 +8,7 @@ use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Redis;
+use Illuminate\Support\Str;
 
 class OddsMonitorSnapshot
 {
@@ -186,8 +187,12 @@ class OddsMonitorSnapshot
             }
             $country = (string) ($entry['tournament_country'] ?? $entry['country'] ?? '');
             $league = (string) ($entry['tournament'] ?? '');
+            if ($sport === 'football') {
+                [$country, $league] = $this->competition($country, $league);
+            }
+            $rank = $sport === 'football' ? $priority->footballLeaguePriority($league, $country) : 999;
             $matches[] = ['id' => (string) $id, 'home' => (string) ($entry['team1'] ?? ''), 'away' => (string) ($entry['team2'] ?? ''),
-                'league' => $league, 'country' => $country, 'league_key' => $country.'|'.$league, 'priority' => $sport === 'football' ? $priority->footballLeaguePriority($league, $country) : 999,
+                'league' => $league, 'country' => $country, 'league_key' => $country.'|'.$league, 'priority' => $rank === 0 ? PHP_INT_MAX - 1 : $rank,
                 'starts_at' => (int) $entry['timestamp'], 'remove_at' => (int) $entry['timestamp'] + 180,
                 'time' => CarbonImmutable::createFromTimestamp((int) $entry['timestamp'], $timezone)->format('H:i'), 'cells' => $cells];
         }
@@ -197,6 +202,35 @@ class OddsMonitorSnapshot
 
         return ['markets' => array_values(array_unique($availableMarkets)), 'sport' => $sport, 'sides' => OddsMonitorMarkets::sides($market, $sport), 'date' => $date->toDateString(), 'timezone' => $timezone, 'server_time' => now()->timestamp, 'matches' => $matches,
             'feed' => racingFeedHealth('prematch'), 'pinnacle_feed' => $payload['feeds']['prematch'] ?? ['status' => 'waiting']];
+    }
+
+    /** Normalize only recognized international competition aliases; missing country must not split the league.
+     * @return array{string, string}
+     */
+    private function competition(string $country, string $league): array
+    {
+        $normalize = static fn (string $value): string => strtolower(preg_replace('/[^a-z0-9]+/i', '', Str::ascii($value)));
+        $region = $normalize($country);
+        $name = $normalize($league);
+        foreach (config('services.pinnodds.football_priority', []) as [$canonicalCountry, $canonicalLeague, $aliases]) {
+            if (! in_array($canonicalCountry, ['UEFA', 'FIFA'], true)) {
+                continue;
+            }
+            $validRegions = $canonicalCountry === 'UEFA' ? ['uefa', 'europe'] : ['fifa', 'world', 'international'];
+            if (! in_array($region, $validRegions, true)
+                && ! (in_array($region, ['', 'world', 'international'], true) && str_starts_with($name, strtolower($canonicalCountry)))) {
+                continue;
+            }
+            $names = [$canonicalLeague];
+            foreach ($aliases as $alias) {
+                $names[] = explode(' - ', $alias, 2)[1] ?? $alias;
+            }
+            if (in_array($name, array_map($normalize, $names), true)) {
+                return [$canonicalCountry, $canonicalLeague];
+            }
+        }
+
+        return [$country, $league];
     }
 
     private function selection(array $runner, string $side, array $match): bool
@@ -218,18 +252,11 @@ class OddsMonitorSnapshot
         if (! is_numeric($current) || ! is_finite((float) $current) || (float) $current <= 1) {
             return null;
         }
-        $from = (float) ($runner['previousBackOdds'] ?? $current);
-        if ($from === (float) $current) {
-            foreach (array_reverse($runner['backOddsHistory'] ?? []) as $point) {
-                if (is_numeric($point['odds'] ?? null) && (float) $point['odds'] > 1 && (float) $point['odds'] !== (float) $current) {
-                    $from = (float) $point['odds'];
-                    break;
-                }
-            }
-        }
+        $baseline = $runner['monitor_matched_baseline'] ?? null;
+        $from = OddsMonitorBaseline::valid($baseline) ? (float) $baseline['odds'] : null;
         $lay = $runner['layOdds'] ?? null;
 
-        return ['current' => (float) $current, 'from' => $from > 1 && is_finite($from) ? $from : (float) $current,
+        return ['current' => (float) $current, 'from' => $from,
             'lay' => is_numeric($lay) && is_finite((float) $lay) && (float) $lay > 1 ? (float) $lay : null,
             'back_size' => $runner['backSize'] ?? null, 'lay_size' => $runner['laySize'] ?? null];
     }

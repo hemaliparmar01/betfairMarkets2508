@@ -187,7 +187,8 @@ LUA, 4, ...[...$keys, $member, $payload, (string) $sequence]);
             foreach ($event['markets'] ?? [] as $row) {
                 $handicap = rtrim(rtrim(number_format((float) ($row['handicap'] ?? 0), 10, '.', ''), '0'), '.');
                 $key = ($row['marketId'] ?? '').' '.($row['runnerId'] ?? '').' '.($handicap === '-0' || $handicap === '' ? '0' : $handicap);
-                $point = array_intersect_key($row, array_flip(['backOdds', 'backSize', 'layOdds', 'laySize', 'market_status', 'liquidity_session', 'liquidity_feed', 'liquidity_book']));
+                $point = array_intersect_key($row, array_flip(['backOdds', 'backSize', 'layOdds', 'laySize', 'matched', 'market_status', 'liquidity_session', 'liquidity_feed', 'liquidity_book']));
+                $point['matched'] = $row['matched'] ?? null;
                 $point['observed_at'] = $event['_received_at'] ?? $receivedAt;
                 $event['_odds_updates'][$key] = [$point];
             }

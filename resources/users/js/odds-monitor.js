@@ -1,4 +1,4 @@
-import { price, sides, movement, history, newDrop, isExpired, leagueBlocks, pinnacleHistory } from './oddsMonitorModel.js';
+import { price, sides, movement, history, newDrop, isExpired, leagueBlocks, pinnacleHistory, isPinnacleDrop } from './oddsMonitorModel.js';
 
 const root = document.getElementById('oddsMonitor');
 if (root) {
@@ -93,9 +93,10 @@ if (root) {
         return { node, value, arrow, lay, quote: null };
     };
     const paintQuote = (view, quote, pinnacle = false) => {
+        if (pinnacle && !isPinnacleDrop(quote)) quote = null;
         const text = price(quote?.current);
         if (view.value.textContent !== text) view.value.textContent = text;
-        const direction = pinnacle && quote ? 'down' : movement(quote);
+        const direction = movement(pinnacle && quote ? { ...quote, from: quote.initial } : quote);
         const symbol = direction === 'up' ? '↑' : direction === 'down' ? '↓' : '';
         if (view.arrow.textContent !== symbol) view.arrow.textContent = symbol;
         const arrowClass = `arrow${symbol ? ` arrow-${direction}` : ''}`;

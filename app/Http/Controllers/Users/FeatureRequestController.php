@@ -16,7 +16,7 @@ class FeatureRequestController extends Controller
         if ($request->isMethod('post')) {
             $data = $request->validate([
                 'email' => ['required', 'string', 'email', 'max:150'],
-                'message' => ['required', 'string'],
+                'message' => ['required', 'string', 'max:10000'],
             ]);
 
             try {

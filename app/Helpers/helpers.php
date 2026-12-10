@@ -8,6 +8,7 @@ use App\Services\FootballMatchCache;
 use App\Services\MarketActivityLiquidity;
 use App\Services\MatchBackup;
 use App\Services\MatchRecordCache;
+use App\Services\OddsMonitorBaseline;
 use App\Services\SportsMatchCache;
 use App\Services\TennisMatchCache;
 use Illuminate\Contracts\Cache\LockTimeoutException;
@@ -131,6 +132,7 @@ if (! function_exists('updateOddsMonitoring')) {
             foreach ($updates as $index => $update) {
                 $observedAt = (float) ($update['observed_at'] ?? $now);
                 unset($update['observed_at']);
+                $update['matched'] ??= null;
                 if ($index === $lastUpdate) {
                     $now = $observedAt;
                 } else {
@@ -145,6 +147,7 @@ if (! function_exists('updateOddsMonitoring')) {
         $previous = prepareOddsMonitoring($previous);
         $opening = meaningfulOpeningOdds($quote, $previous, $now, $canStart);
         $runner = array_replace(prepareOddsMonitoring(array_replace($previous, $quote)), $opening);
+        $runner['monitor_matched_baseline'] = OddsMonitorBaseline::capture($quote, $previous, $now, $canStart);
         $price = $runner['backOdds'] ?? null;
         $current = is_numeric($price) && is_finite((float) $price) && (float) $price > 1 ? (float) $price : 0.0;
         $runner['monitoring_baseline_version'] = 1;

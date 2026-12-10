@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {price, sides, movement, history, newDrop, isExpired, leagueBlocks, pinnacleHistory} from '../../resources/users/js/oddsMonitorModel.js';
+import {price, sides, movement, history, newDrop, isExpired, leagueBlocks, pinnacleHistory, isPinnacleDrop} from '../../resources/users/js/oddsMonitorModel.js';
 test('each selected market has the correct outcome columns', () => {
  assert.deepEqual(sides('match'), ['home','draw','away']);
  assert.deepEqual(sides('2.5'), ['over','under']);
@@ -34,6 +34,30 @@ test('first half and sport outcome columns remain specific to their sport', () =
  assert.deepEqual(sides('match','cricket'), ['home','draw','away']);
 });
 test('original provider baseline survives a rebound while latest drop stays accurate', () => {
- const text=pinnacleHistory({initial:2.26,from:2.5,last_from:2.5,current:2.44}, {original:'Original',latestDrop:'Latest drop'});
- assert.equal(text,'Original: 2.26 → 2.44\nLatest drop: 2.50 → 2.44');
+ const text=pinnacleHistory({initial:2.26,from:2.5,last_from:2.5,current:2.44}, {original:'Since first received',firstReceived:'First received price',latestDrop:'Latest drop'});
+ assert.equal(text,'2.26 → 2.44');
+});
+
+test('continuous drops keep the actual original-to-current history visible', () => {
+ const text=pinnacleHistory({initial:3.60,from:3.60,last_from:3.30,current:3.10}, {original:'Since first received',firstReceived:'First received price',latestDrop:'Latest drop'});
+ assert.equal(text,'3.60 → 3.10');
+});
+test('a price rise or invalid latest starting price is never styled as a Pinnacle drop', () => {
+ for (const quote of [{initial:2.26,from:2.26,last_from:2.26,current:2.44},{last_from:NaN,current:2.44},{last_from:2.44,current:2.44}]) {
+  assert.equal(isPinnacleDrop(quote),false);
+  assert.equal(pinnacleHistory(quote,{}), quote.initial ? '2.26 → 2.44' : '');
+ }
+});
+
+test('small genuine drops retain exact provider precision in the tooltip', () => {
+ const text=pinnacleHistory({initial:2.4401,last_from:2.4401,current:2.44}, {original:'Original',latestDrop:'Latest drop'});
+ assert.equal(text,'2.4401 → 2.44');
+});
+
+test('both directions retain the original quote, never a subsequent step', () => {
+ assert.equal(pinnacleHistory({initial:3,last_from:3.3,current:3.65},{}),'3.00 → 3.65');
+ assert.equal(pinnacleHistory({initial:2,last_from:1.95,current:1.9},{}),'2.00 → 1.90');
+ assert.equal(history({from:null,current:1.01}),'');
+ assert.equal(history({from:1.01,current:1.05}),'1.01 → 1.05');
+ assert.equal(history({from:3,current:3}),'3.00 → 3.00');
 });
