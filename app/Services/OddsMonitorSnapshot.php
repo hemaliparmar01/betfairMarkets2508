@@ -263,8 +263,18 @@ class OddsMonitorSnapshot
         $normalize = static fn (string $value): string => strtolower(preg_replace('/[^a-z0-9]+/i', '', Str::ascii($value)));
         $region = $normalize($country);
         $name = $normalize($league);
+        $domesticMatches = [];
         foreach (config('services.pinnodds.football_priority', []) as [$canonicalCountry, $canonicalLeague, $aliases]) {
             if (! in_array($canonicalCountry, ['UEFA', 'FIFA'], true)) {
+                $names = [$canonicalLeague];
+                foreach ($aliases as $alias) {
+                    $names[] = explode(' - ', $alias, 2)[1] ?? $alias;
+                }
+                if (($region === '' || $region === $normalize($canonicalCountry))
+                    && in_array($name, array_map($normalize, $names), true)) {
+                    $domesticMatches[$canonicalCountry.'|'.$canonicalLeague] = [$canonicalCountry, $canonicalLeague];
+                }
+
                 continue;
             }
             $validRegions = $canonicalCountry === 'UEFA' ? ['uefa', 'europe'] : ['fifa', 'world', 'international'];
@@ -281,7 +291,7 @@ class OddsMonitorSnapshot
             }
         }
 
-        return [$country, $league];
+        return count($domesticMatches) === 1 ? reset($domesticMatches) : [$country, $league];
     }
 
     private function selection(array $runner, string $side, array $match): bool

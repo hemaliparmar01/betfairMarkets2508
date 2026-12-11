@@ -133,7 +133,7 @@ return [
             ['Spain', 'LaLiga 2', ['Spain - Segunda Division']],
             ['Italy', 'Serie B', []],
             ['Italy', 'Serie C', ['Italy - Serie C Group A', 'Italy - Serie C Group B', 'Italy - Serie C Group C']],
-            ['Germany', '2. Bundesliga', []],
+            ['Germany', '2. Bundesliga', ['German Bundesliga 2']],
             ['Germany', '3. Liga', []],
             ['France', 'Ligue 2', []],
             ['France', 'Championnat National', ['France - National 1']],

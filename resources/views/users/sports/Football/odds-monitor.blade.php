@@ -30,7 +30,9 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="csrf-token" content="{{ csrf_token() }}">
-    <meta name="broadcast-auth-batch-url" content="{{ route('broadcasting.auth.batch', absolute: false) }}">
+    @if (\Illuminate\Support\Facades\Route::has('broadcasting.auth.batch'))
+<meta name="broadcast-auth-batch-url" content="{{ route('broadcasting.auth.batch', absolute: false) }}">
+@endif
     <meta name="color-scheme" content="light dark">
     @include('users.partials.odds-monitor-seo')
     @include('users.partials.google-tag-manager-head')

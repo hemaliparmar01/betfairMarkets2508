@@ -3,7 +3,9 @@
 <head>
 <meta charset="UTF-8">
 <meta name="csrf-token" content="{{ csrf_token() }}">
+@if (\Illuminate\Support\Facades\Route::has('broadcasting.auth.batch'))
 <meta name="broadcast-auth-batch-url" content="{{ route('broadcasting.auth.batch', absolute: false) }}">
+@endif
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <meta name="theme-color" content="#faf9f6">
 <link rel="icon" type="image/png" href="{{ asset('favicon.png') }}">
@@ -352,7 +354,7 @@
   <img id="modal-img" src="" alt="">
 </div>
 
-@vite('resources/users/js/marketVectorsGuide.js')
+<script type="module" src="{{ asset('market-vectors-guide.js') }}?v={{ hash_file('sha256', public_path('market-vectors-guide.js')) }}"></script>
 @include('users.partials.platform-alerts')
 @include('users.partials.session-access-guard')
 </body>

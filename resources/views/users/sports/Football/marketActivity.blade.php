@@ -1175,7 +1175,7 @@
     @include('popup')
 
     @push('js')
-        <script>
+        <script type="module">
             (function() {
                 // ===== COLLAPSE TOGGLE =====
                 const collapseToggle = document.getElementById('collapseToggle');

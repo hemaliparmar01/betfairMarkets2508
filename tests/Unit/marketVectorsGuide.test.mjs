@@ -17,7 +17,7 @@ test('screen viewer preserves the exact image and alt, traps Tab, closes with Es
  const doc={activeElement:figure,body:{classList:classes()},getElementById:id=>id==='modal'?modal:id===entry.id?entry:null,
    querySelector:()=>main,addEventListener:(name,fn)=>handlers[name]=fn,documentElement:{scrollTop:0,clientHeight:100,scrollHeight:1000}};
  const win={location:{origin:'https://example.test',hash:'#analysis-2026-12-10'},dataLayer:[],addEventListener:(name,fn)=>handlers[name]=fn};
- const source=readFileSync(new URL('../../resources/users/js/marketVectorsGuide.js',import.meta.url),'utf8').replace('export function','function').replace('mountMarketVectorsGuide();','globalThis.viewer=mountMarketVectorsGuide(document,window);');
+ const source=readFileSync(new URL('../../public/market-vectors-guide.js',import.meta.url),'utf8').replace('export function','function').replace('mountMarketVectorsGuide();','globalThis.viewer=mountMarketVectorsGuide(document,window);');
  const context=vm.createContext({document:doc,window:win,URL,Set});vm.runInContext(source,context);
  assert.equal(entry.open,true);
  context.viewer.open(figure);

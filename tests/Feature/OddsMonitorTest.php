@@ -58,6 +58,34 @@ class OddsMonitorTest extends TestCase
             'tournament' => $league, 'start_timestamp' => $start, 'result_status' => 'Prematch', 'payload' => ['tournament_country' => 'England']]);
     }
 
+    public function test_bundesliga_matches_with_missing_country_share_the_same_league_group(): void
+    {
+        $this->travelTo(CarbonImmutable::parse('2026-12-11 11:36:14', 'UTC'));
+        foreach (['36403081' => ['Arminia Bielefeld', 'Kaiserslautern', 'Germany'], '36408141' => ['FC Magdeburg', 'Nurnberg', '']] as $id => [$home, $away, $country]) {
+            $this->fixture((string) $id, 1797010200, 'German Bundesliga 2');
+            FootballMatch::where('betfair_match_id', $id)->update(['team1' => $home, 'team2' => $away, 'payload' => json_encode(['tournament_country' => $country])]);
+        }
+
+        $matches = app(OddsMonitorSnapshot::class)->snapshot('today', 'match', 'league', 'Asia/Tbilisi')['matches'];
+
+        $this->assertCount(2, $matches);
+        $this->assertSame(['Germany|2. Bundesliga', 'Germany|2. Bundesliga'], array_column($matches, 'league_key'));
+        $this->assertSame(['21:30', '21:30'], array_column($matches, 'time'));
+        $this->assertSame(['36403081', '36408141'], array_column($matches, 'id'));
+    }
+
+    public function test_ambiguous_domestic_league_names_do_not_invent_a_country(): void
+    {
+        config(['services.pinnodds.football_priority' => [['England', 'Premier League', []], ['Another Country', 'Premier League', []]]]);
+        $this->fixture('ambiguous', now()->addHour()->timestamp);
+        FootballMatch::where('betfair_match_id', 'ambiguous')->update(['payload' => json_encode(['tournament_country' => ''])]);
+
+        $matches = app(OddsMonitorSnapshot::class)->snapshot('today', 'match', 'league', 'UTC')['matches'];
+
+        $this->assertSame('', $matches[0]['country']);
+        $this->assertSame('|Premier League', $matches[0]['league_key']);
+    }
+
     public function test_repeated_drops_keep_first_price_across_instances_duplicates_and_out_of_order_delivery(): void
     {
         $first = $this->drop();

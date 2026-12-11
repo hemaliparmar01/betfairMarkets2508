@@ -2,6 +2,19 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createMarketQuoteStream, mergeMarketQuote, marketHasActiveLiquidity } from '../../resources/users/js/marketActivityStream.js';
 
+test('market activity waits for the shared module before installing filters and pagination', async () => {
+    const { readFileSync } = await import('node:fs');
+    const page = readFileSync(new URL('../../resources/views/users/sports/football/marketActivity.blade.php', import.meta.url), 'utf8');
+    const scripts = [...page.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/g)];
+    const startup = scripts.find(([, , body]) => body.includes('const hasActiveLiquidity ='));
+
+    assert.ok(startup, 'Market Activity startup must be present');
+    assert.match(startup[1], /\btype=["']module["']/);
+    assert.doesNotMatch(startup[1], /\basync\b/);
+    const layout = readFileSync(new URL('../../resources/views/users/layout/main.blade.php', import.meta.url), 'utf8');
+    assert.ok(layout.indexOf("@vite(['resources/users/css/app.css', 'resources/users/js/app.js'])") < layout.indexOf("@stack('js')"));
+});
+
 const event = () => ({ id: 7, streamMatchKey: 'a', streamMarketKey: '123_WIN', lastMarketUpdate: 1, runners: [{ id: 1, name: 'Favorite', back: 1.8, backSize: 1, laySize: 1 }], locked: false });
 const quote = (at = 2) => ({ matchKey: 'a', marketKey: '123_WIN', lastMarketUpdate: at, deltaValue: 1.25, balance: 'lay', runners: [
     { id: 1, name: 'Favorite', back: 1.8, lay: 1.82, backSize: 1600, laySize: 40.72 },

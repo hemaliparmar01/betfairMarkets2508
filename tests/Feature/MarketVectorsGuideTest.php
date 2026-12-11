@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use DOMDocument;
 use DOMXPath;
+use Illuminate\Foundation\Vite;
 use Illuminate\Support\Facades\Http;
 use PHPUnit\Framework\Attributes\TestWith;
 use Tests\TestCase;
@@ -72,5 +73,17 @@ class MarketVectorsGuideTest extends TestCase
     {
         $this->get('/guides/market-vectors/fr')->assertNotFound();
         $this->get('/guides/market-vectors/en/2026-12-10')->assertNotFound();
+    }
+
+    #[TestWith(['en'])]
+    #[TestWith(['ka'])]
+    public function test_public_guide_renders_when_the_vite_manifest_is_unavailable(string $locale): void
+    {
+        $this->app->forgetInstance(Vite::class);
+        $this->app->make(Vite::class)->useBuildDirectory('missing-guide-test-build');
+
+        $this->get('/guides/market-vectors/'.$locale)->assertOk()
+            ->assertSee(asset('market-vectors-guide.js'), false);
+        $this->assertFileExists(public_path('market-vectors-guide.js'));
     }
 }
