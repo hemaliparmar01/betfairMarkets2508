@@ -125,9 +125,7 @@
         })();
     </script>
     @stack('js')
-    @auth('customers')
-        <div id="alert-popup-container" data-popups-url="{{ route('notifications.popups') }}" data-since="{{ now()->timestamp }}" data-customer-id="{{ auth('customers')->id() }}" data-popup-enabled="{{ auth('customers')->user()->popup_enabled ?? true ? '1' : '0' }}" data-preferences-url="{{ route('notifications.update') }}" class="pointer-events-none fixed right-4 top-4 z-[11000] flex w-[min(420px,calc(100%-2rem))] flex-col gap-3" aria-live="polite"></div>
-    @endauth
+    @include('users.partials.platform-alerts')
 @include('users.partials.session-access-guard')
 </body>
 </html>

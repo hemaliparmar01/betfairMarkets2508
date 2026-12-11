@@ -36,6 +36,7 @@ use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Facades\Redis;
+use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Str;
 use PHPUnit\Framework\Attributes\TestWith;
 use ReflectionMethod;
@@ -2978,6 +2979,7 @@ OCR;
         $response = $this->getJson($url)->assertOk()->assertHeader('Cache-Control', 'no-store, private')
             ->assertJsonCount(2, 'alerts')->assertJsonPath('alerts.0.alert_id', (string) $parent)
             ->assertJsonPath('alerts.1.alert_type', 'goal')->assertJsonPath('cursor', $goal)
+            ->assertJsonPath('alerts.0.created_at', now()->timestamp)
             ->assertJsonPath('alerts.0.templates.ka.strategy_label', AlertService::STRATEGY['ka'])
             ->assertJsonPath('alerts.0.templates.en.strategy_label', AlertService::STRATEGY['en'])
             ->assertJsonPath('alerts.0.url', '/football/market-activity?match=12345');
@@ -3046,6 +3048,7 @@ OCR;
 
             return $event->broadcastAs() === 'alert.received'
                 && $event->broadcastOn()[0]->name === 'private-customers.'.$customer->id.'.alerts'
+                && is_int($payload['created_at']) && $payload['created_at'] >= now()->subSeconds(90)->timestamp
                 && $payload['templates']['ka']['strategy_label'] === AlertService::STRATEGY['ka']
                 && $payload['templates']['en']['strategy_label'] === AlertService::STRATEGY['en']
                 && $payload['url'] === '/football/market-activity?match=12345'
@@ -3182,5 +3185,28 @@ OCR;
         $payload = json_decode(DB::table('alerts')->find($id)->payload, true);
         $this->assertSame('Kairat vs CS Universitatea Craiova', $payload['match']);
         $this->assertSame('UEFA Conference League', $payload['league']);
+    }
+
+    public function test_platform_popup_container_is_in_both_shared_and_focused_layouts_for_authenticated_customers(): void
+    {
+        $customer = $this->customer();
+        $this->actingAs($customer, 'customers');
+        foreach (['home' => 'users.layout.main', 'football.betfair-odds' => 'users.sports.football.odds-monitor'] as $routeName => $view) {
+            $route = Route::getRoutes()->getByName($routeName);
+            $this->assertNotNull($route);
+            request()->setRouteResolver(static fn () => $route);
+            $html = view($view)->render();
+            $this->assertSame(1, substr_count($html, 'id="alert-popup-container"'));
+            $this->assertStringContainsString('data-customer-id="'.$customer->id.'"', $html);
+            $this->assertStringContainsString('data-popups-url="'.route('notifications.popups').'"', $html);
+            if ($view === 'users.sports.football.odds-monitor') {
+                $this->assertStringNotContainsString('<nav', $html);
+            }
+        }
+    }
+
+    public function test_guests_never_receive_a_private_platform_alert_container(): void
+    {
+        $this->assertSame('', trim(view('users.partials.platform-alerts')->render()));
     }
 }

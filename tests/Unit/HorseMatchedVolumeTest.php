@@ -10,10 +10,10 @@ class HorseMatchedVolumeTest extends TestCase
 {
     private function runners(float $delta = 0): array
     {
-        return [['liquidity_session' => 'one', 'marketId' => 'win', 'runnerId' => 1, 'matched' => 100 + $delta, 'backOdds' => 3 - $delta / 1000], ['liquidity_session' => 'one', 'marketId' => 'win', 'runnerId' => 2, 'matched' => 200 + $delta * 2, 'backOdds' => 4 + $delta / 1000]];
+        return [['liquidity_session' => '10', 'marketId' => 'win', 'runnerId' => 1, 'matched' => 100 + $delta, 'backOdds' => 3 - $delta / 1000], ['liquidity_session' => '10', 'marketId' => 'win', 'runnerId' => 2, 'matched' => 200 + $delta * 2, 'backOdds' => 4 + $delta / 1000]];
     }
 
-    private function observe(array $runners, array $previous, float $at, string $session = 'one'): array
+    private function observe(array $runners, array $previous, float $at, string $session = '10'): array
     {
         return HorseMatchedVolume::observe(array_map(static fn (array $runner): array => array_replace($runner, ['liquidity_session' => $session]), $runners), $previous, 1000, $at, $at, ['state' => 'live', 'session' => $session, 'last_frame_at' => $at]);
     }
@@ -42,10 +42,10 @@ class HorseMatchedVolumeTest extends TestCase
         $state = $this->observe($runners, [], 400);
         $this->assertNull(array_values(HorseMatchedVolume::summaries($runners, $state, 400))[0]['new_5m']);
         $this->assertSame([], $this->observe($runners, [], 399));
-        $this->assertSame([], $this->observe([['liquidity_session' => 'one', 'marketId' => 'win', 'runnerId' => 1, 'backSize' => 999]], [], 400));
+        $this->assertSame([], $this->observe([['liquidity_session' => '10', 'marketId' => 'win', 'runnerId' => 1, 'backSize' => 999]], [], 400));
         $state = $this->observe($this->runners(100), $state, 460);
         $this->assertCount(1, $this->observe($runners, $state, 470)['points']);
-        $this->assertCount(1, $this->observe($runners, $state, 470, 'two')['points']);
+        $this->assertCount(1, $this->observe($runners, $state, 470, '11')['points']);
         $this->assertCount(1, $this->observe($this->runners(101), $state, 560)['points']);
         $this->assertSame($state, $this->observe($runners, $state, 450));
     }
@@ -109,7 +109,26 @@ class HorseMatchedVolumeTest extends TestCase
         $this->assertNull($reset['new_5m']);
         $removed = array_values(HorseMatchedVolume::summaries(array_slice($this->runners(300), 0, 1), $state, 701))[0];
         $this->assertNull($removed['new_5m']);
-        $newSession = array_values(HorseMatchedVolume::summaries($this->runners(300), $state, 701, ['state' => 'live', 'session' => 'two', 'last_frame_at' => 701]))[0];
+        $newSession = array_values(HorseMatchedVolume::summaries($this->runners(300), $state, 701, ['state' => 'live', 'session' => '11', 'last_frame_at' => 701]))[0];
         $this->assertNull($newSession['new_5m']);
+    }
+
+    public function test_json_rounding_of_real_feed_sessions_keeps_the_continuous_window(): void
+    {
+        $session = '1796471899.712878';
+        $state = [];
+        for ($at = 400; $at <= 700; $at += 60) {
+            $state = $this->observe($this->runners($at - 400), $state, $at, $session);
+            $state = json_decode(json_encode($state), true);
+        }
+        $runners = $this->runners(300);
+        foreach ($runners as &$runner) {
+            $runner['liquidity_session'] = 1796471899.7129;
+        }
+        unset($runner);
+        $state = HorseMatchedVolume::observe($runners, $state, 1000, 710, 710, ['state' => 'live', 'session' => 1796471899.712878, 'last_frame_at' => 710]);
+        $one = array_values(HorseMatchedVolume::summaries($runners, $state, 710, ['state' => 'live', 'session' => 1796471899.7129, 'last_frame_at' => 710]))[0];
+        $this->assertNotNull($one['new_5m']);
+        $this->assertGreaterThan(1, count($state['points']));
     }
 }

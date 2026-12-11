@@ -1414,6 +1414,7 @@ class AlertService
                     if ($delivery->channel === 'platform') {
                         $public = array_intersect_key($payload, array_flip(['alert_type', 'match_id', 'match', 'league', 'score', 'minute', 'templates']));
                         $public['alert_id'] = (string) $alert->id;
+                        $public['created_at'] = Carbon::parse($alert->created_at)->timestamp;
                         $public['draw_lay'] = $payload['context']['draw_lay'] ?? null;
                         $public['betfair_back'] = $payload['context']['betfair_back'] ?? null;
                         $public['match_status'] = $payload['context']['match_status'] ?? null;

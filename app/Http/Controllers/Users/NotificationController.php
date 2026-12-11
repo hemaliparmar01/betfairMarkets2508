@@ -7,6 +7,7 @@ use App\Jobs\ProcessAlert;
 use App\Services\AlertService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
@@ -32,7 +33,7 @@ class NotificationController extends Controller
         $rows = $customer->popup_enabled
             ? DB::table('alerts')->whereIn('type', ['ltd', 'goal'])->where('id', '>', $data['after'])
                 ->where('created_at', '>=', date('Y-m-d H:i:s', max((int) $data['since'], now()->subSeconds(90)->timestamp)))
-                ->orderBy('id')->limit(100)->get(['id', 'match_id', 'payload'])
+                ->orderBy('id')->limit(100)->get(['id', 'match_id', 'payload', 'created_at'])
             : collect();
         $popups = $rows->map(static function (object $alert): array {
             $payload = json_decode($alert->payload, true);
@@ -40,6 +41,7 @@ class NotificationController extends Controller
             return [
                 ...array_intersect_key($payload, array_flip(['alert_type', 'match_id', 'match', 'league', 'score', 'minute', 'templates'])),
                 'alert_id' => (string) $alert->id,
+                'created_at' => Carbon::parse($alert->created_at)->timestamp,
                 'draw_lay' => $payload['context']['draw_lay'] ?? null,
                 'betfair_back' => $payload['context']['betfair_back'] ?? null,
                 'match_status' => $payload['context']['match_status'] ?? null,

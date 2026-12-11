@@ -305,11 +305,12 @@ if (root) {
         const select = event.target.closest('[data-total-market]');
         if (select && select.value && [...select.children].some(option => option.value === select.value)) changeFilter('market', select.value);
     });
-    const recovery = setInterval(refresh, 5000);
+    let recovery = setInterval(refresh, 5000);
     document.addEventListener('visibilitychange', () => { if (!document.hidden) { if (payload) render(); refresh(); } });
     if (import.meta.env.VITE_REVERB_APP_KEY) {
-        import('../../js/echo.js').then(() => {
-            if (stopped) { window.Echo?.disconnect(); return; }
+        import('./realtime.js').then(({ getRealtime }) => {
+            getRealtime();
+            if (stopped) return;
             echo = window.Echo;
             for (const sport of ['football','tennis','basketball','cricket','icehockey','americanfootball','baseball']) {
                 echo.channel(`sports.${sport}.live`).listen('.score.updated', () => { if (state.sport === sport) schedule(); });
@@ -321,6 +322,7 @@ if (root) {
             socketConnected = echo.connector.pusher.connection.state === 'connected'; status();
         }).catch(() => { socketConnected = false; status(); });
     }
-    window.addEventListener('pagehide', () => { stopped = true; request?.abort(); clearInterval(recovery); clearTimeout(removalTimer); clearTimeout(scheduled); echo?.disconnect(); hideTooltip(); });
+    window.addEventListener('pagehide', () => { stopped = true; request?.abort(); clearInterval(recovery); clearTimeout(removalTimer); clearTimeout(scheduled); hideTooltip(); });
+    window.addEventListener('pageshow', event => { if (event.persisted) { stopped = false; recovery = setInterval(refresh, 5000); refresh(); } });
     columns(); refresh();
 }

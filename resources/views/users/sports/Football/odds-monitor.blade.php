@@ -30,6 +30,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="csrf-token" content="{{ csrf_token() }}">
+    <meta name="broadcast-auth-batch-url" content="{{ route('broadcasting.auth.batch', absolute: false) }}">
     <meta name="color-scheme" content="light dark">
     @include('users.partials.odds-monitor-seo')
     @include('users.partials.google-tag-manager-head')
@@ -44,7 +45,10 @@
         <h1>{{ $seo['heading'] }}</h1>
         <p>{{ $copy['subtitle'] }}</p>
         <div class="live-indicator" role="status" aria-live="polite" data-feed-state>{{ $copy['loading'] }}</div>
+        <div class="monitor-header-actions">
+            <a class="filter-btn active user-guide-link" href="{{ route('market-vectors-guide', ['locale' => $ka ? 'ka' : 'en']) }}">{{ $ka ? '📖 ინსტრუქცია' : '📖 User Guide' }}</a>
         <button type="button" class="theme-toggle" data-theme-toggle aria-label="{{ $copy['theme'] }}" aria-pressed="false">☾</button>
+        </div>
     </header>
     <section class="filter-container" aria-label="{{ $copy['date'] }}">
         <div class="filter-group"><span class="filter-label">{{ $copy['date'] }}</span>
@@ -92,6 +96,7 @@
 </main>
 <div class="odds-tooltip" role="tooltip" id="oddsMonitorTooltip" hidden></div>
 <script id="oddsMonitorLabels" type="application/json">{!! json_encode($copy, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_AMP | JSON_HEX_QUOT) !!}</script>
+@include('users.partials.platform-alerts')
 @include('users.partials.session-access-guard')
 </body>
 </html>

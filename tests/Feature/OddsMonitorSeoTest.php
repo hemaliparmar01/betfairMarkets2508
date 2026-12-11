@@ -39,6 +39,12 @@ class OddsMonitorSeoTest extends TestCase
         $xpath = new DOMXPath($document);
         $this->assertSame($heading.' | BF Markets', $xpath->evaluate('string(//title)'));
         $this->assertSame($heading, $xpath->evaluate('string(//h1)'));
+        $guide = $xpath->query('//header//div[contains(@class, "monitor-header-actions")]/a')->item(0);
+        $this->assertNotNull($guide);
+        $this->assertSame(route('market-vectors-guide', ['locale' => $locale]), $guide->getAttribute('href'));
+        $this->assertSame($locale === 'ka' ? '📖 ინსტრუქცია' : '📖 User Guide', trim($guide->textContent));
+        $this->assertSame('', $guide->getAttribute('target'));
+        $this->assertSame(1, $xpath->query('//header//div[contains(@class, "monitor-header-actions")]/button[@data-theme-toggle]')->length);
         $this->assertSame('noindex, follow', $xpath->evaluate('string(//meta[@name="robots"]/@content)'));
         $this->assertSame(route('football.betfair-odds'), $xpath->evaluate('string(//link[@rel="canonical"]/@href)'));
         $this->assertSame($socialLocale, $xpath->evaluate('string(//meta[@property="og:locale"]/@content)'));

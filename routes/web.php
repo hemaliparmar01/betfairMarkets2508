@@ -16,6 +16,7 @@ use App\Http\Controllers\Users\Greyhounds\GreyhoundsController;
 use App\Http\Controllers\Users\HorseRacing\HorseRacingController;
 use App\Http\Controllers\Users\IceHockey\IceHockeyController;
 use App\Http\Controllers\Users\MarketActivityQuoteController;
+use App\Http\Controllers\Users\MarketVectorsGuideController;
 use App\Http\Controllers\Users\NotificationController;
 use App\Http\Controllers\Users\SessionStatusController;
 use App\Http\Controllers\Users\StaticPageController;
@@ -265,6 +266,7 @@ Route::get('/guides/refund-policy', [StaticPageController::class, 'refundPolicy'
 Route::get('/guides/faq', [StaticPageController::class, 'faq'])->name('faq');
 Route::get('/guides/manifesto', [StaticPageController::class, 'manifesto'])->name('manifesto');
 Route::get('/guides/filter-guide', [StaticPageController::class, 'filterGuide'])->name('filter-guide');
+Route::get('/guides/market-vectors/{locale}', [MarketVectorsGuideController::class, 'index'])->whereIn('locale', ['en', 'ka'])->name('market-vectors-guide');
 Route::get('/guides/market-activity-guide', [StaticPageController::class, 'marketActivityGuide'])->name('market-activity-guide');
 Route::get('/guides/pinnacle-odds-drops-guide', [StaticPageController::class, 'pinnacleOddsDropsGuide'])->name('pinnacle-odds-drops-guide');
 

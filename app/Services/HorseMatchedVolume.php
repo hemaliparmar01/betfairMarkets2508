@@ -13,14 +13,14 @@ class HorseMatchedVolume
             return [];
         }
         foreach ($runners as $runner) {
-            if ((string) ($runner['liquidity_session'] ?? '') !== (string) $feed['session']) {
+            if (! BetfairFeedSession::matches($runner['liquidity_session'] ?? null, $feed['session'])) {
                 return [];
             }
         }
         $members = array_keys($book['amounts']);
         sort($members);
-        $identity = hash('sha256', json_encode([$start, $members, $feed['session']]));
-        $points = ($previous['identity'] ?? '') === $identity ? ($previous['points'] ?? []) : [];
+        $identity = hash('sha256', json_encode([$start, $members]));
+        $points = ($previous['identity'] ?? '') === $identity && BetfairFeedSession::matches($previous['session'] ?? null, $feed['session']) ? ($previous['points'] ?? []) : [];
         $last = $points === [] ? null : $points[array_key_last($points)];
         if ($last !== null && $observedAt <= $last['at']) {
             return $previous;
@@ -52,7 +52,7 @@ class HorseMatchedVolume
     {
         $book = BetfairMatchedVolume::book($runners);
         $points = $state['points'] ?? [];
-        if ($feed !== null && (($feed['state'] ?? '') !== 'live' || (string) ($feed['session'] ?? '') !== (string) ($state['session'] ?? '') || $now - ($feed['last_frame_at'] ?? 0) > 90)) {
+        if ($feed !== null && (($feed['state'] ?? '') !== 'live' || ! BetfairFeedSession::matches($feed['session'] ?? null, $state['session'] ?? null) || $now - ($feed['last_frame_at'] ?? 0) > 90)) {
             $points = [];
         }
         $last = $points === [] ? null : $points[array_key_last($points)];
