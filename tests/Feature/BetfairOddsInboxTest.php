@@ -32,7 +32,126 @@ class BetfairOddsInboxTest extends TestCase
     protected function tearDown(): void
     {
         File::deleteDirectory($this->root);
+        File::deleteDirectory($this->root.'-expired');
         parent::tearDown();
+    }
+
+    private function liveSession(float $session, string $state = 'live'): void
+    {
+        config(['cache.stores.redis.driver' => 'array', 'betfair_retention.enabled' => false]);
+        Cache::purge('redis');
+        Cache::store('redis')->put('Betfair:racing:connection', ['state' => 'connected', 'at' => time(), 'session' => $session]);
+        Cache::store('redis')->put('Betfair:racing:feed:prematch', ['state' => $state, 'at' => time()]);
+    }
+
+    public function test_previous_session_is_archived_and_current_session_for_the_same_event_is_read_in_one_batch(): void
+    {
+        $this->liveSession(1797009049.5118);
+        $inbox = new BetfairOddsInbox;
+        $old = $this->event() + ['_liquidity_session' => 1797008163.0131];
+        $new = $this->event(2.5) + ['_liquidity_session' => 1797009049.5118];
+        $inbox->append('football', 'prematch', 'one', $old, 10, time() - 300);
+        $inbox->append('football', 'prematch', 'one', $new, 11, time());
+
+        $records = $inbox->nextBatch('football', distinctSequences: true, includePartialEvents: true);
+
+        $this->assertCount(1, $records);
+        $this->assertSame(11, $records[0]['sequence']);
+        $archived = glob($inbox->quarantineRoot().'/superseded-football-*');
+        $this->assertCount(1, $archived);
+        $raw = json_decode(gzuncompress(file_get_contents($archived[0].'/record.gz')), true);
+        $this->assertSame($old, $raw['event']);
+    }
+
+    public function test_serialization_rounding_and_newer_session_deliveries_are_preserved(): void
+    {
+        $this->liveSession(1797009049.5118);
+        $inbox = new BetfairOddsInbox;
+        foreach ([1797009049.511775, 1797009050.0] as $index => $session) {
+            $inbox->append('football', 'prematch', (string) $index, $this->event() + ['_liquidity_session' => $session], $index + 1, time());
+        }
+
+        $records = $inbox->nextBatch('football', distinctSequences: true);
+
+        $this->assertCount(2, $records);
+        $this->assertSame([], glob($inbox->quarantineRoot().'/superseded-*'));
+    }
+
+    public function test_old_session_is_not_archived_until_the_current_feed_is_live(): void
+    {
+        $this->liveSession(1797009049.5118, 'waiting');
+        $inbox = new BetfairOddsInbox;
+        $inbox->append('football', 'prematch', 'one', $this->event() + ['_liquidity_session' => 1797008163.0131], 1, time());
+
+        $record = $inbox->next('football');
+
+        $this->assertSame(1, $record['sequence']);
+        $this->assertSame([], glob($inbox->quarantineRoot().'/superseded-*'));
+    }
+
+    public function test_racing_unknown_session_and_chains_with_current_quotes_are_never_archived(): void
+    {
+        $this->liveSession(1797009049.5118);
+        $inbox = new BetfairOddsInbox;
+        $old = $this->event() + ['_liquidity_session' => 1797008163.0131];
+        $inbox->append('horseracing', 'horse_prematch', 'race', $old + ['removed' => true], 1, time());
+        $inbox->append('football', 'prematch', 'unknown', $this->event(), 2, time());
+        $inbox->append('football', 'prematch', 'chain', $old + ['_next_event' => $this->event() + ['_liquidity_session' => 1797009049.5118]], 3, time());
+
+        $race = $inbox->next('horseracing');
+        $records = $inbox->nextBatch('football', distinctSequences: true, includePartialEvents: true);
+
+        $this->assertTrue($race['event']['removed']);
+        $this->assertCount(2, $records);
+        $this->assertSame([], glob($inbox->quarantineRoot().'/superseded-*'));
+    }
+
+    public function test_existing_unversioned_metadata_is_checked_before_its_old_session_parts_are_processed(): void
+    {
+        $this->liveSession(1797009049.5118);
+        $inbox = new BetfairOddsInbox;
+        $inbox->append('football', 'prematch', 'legacy', $this->event() + ['_liquidity_session' => 1797008163.0131], 1, time());
+        $path = glob($this->root.'/football/*/meta.json')[0];
+        $meta = json_decode(file_get_contents($path), true);
+        unset($meta['liquidity_session']);
+        file_put_contents($path, json_encode($meta));
+
+        $this->assertNull($inbox->next('football'));
+        $this->assertCount(1, glob($inbox->quarantineRoot().'/superseded-football-*'));
+    }
+
+    public function test_prepared_old_session_parts_are_archived_intact_after_reconnection(): void
+    {
+        $this->liveSession(1797008163.0131);
+        $inbox = new BetfairOddsInbox;
+        $inbox->append('football', 'prematch', 'one', $this->event() + ['_liquidity_session' => 1797008163.0131], 1, time());
+        $prepared = $inbox->next('football');
+        $this->assertFileExists($prepared['receipt']);
+        $this->liveSession(1797009049.5118);
+        $inbox->append('football', 'prematch', 'one', $this->event(2.5) + ['_liquidity_session' => 1797009049.5118], 2, time());
+
+        $current = $inbox->next('football');
+
+        $this->assertSame(2, $current['sequence']);
+        $archived = glob($inbox->quarantineRoot().'/superseded-football-*');
+        $this->assertCount(1, $archived);
+        $this->assertFileExists($archived[0].'/record.gz');
+        $this->assertCount(1, glob($archived[0].'/parts/*.gz'));
+    }
+
+    public function test_disconnected_transport_and_a_feed_without_a_current_session_frame_keep_deliveries(): void
+    {
+        $session = (float) time();
+        $this->liveSession($session);
+        $inbox = new BetfairOddsInbox;
+        $inbox->append('football', 'prematch', 'one', $this->event() + ['_liquidity_session' => $session - 100], 1, time());
+        Cache::store('redis')->put('Betfair:racing:connection', ['state' => 'connected', 'at' => time() - 100, 'session' => $session]);
+
+        $this->assertSame(1, $inbox->next('football')['sequence']);
+        Cache::store('redis')->put('Betfair:racing:connection', ['state' => 'connected', 'at' => time(), 'session' => $session]);
+        Cache::store('redis')->put('Betfair:racing:feed:prematch', ['state' => 'live', 'at' => time() - 100]);
+        $this->assertSame(1, $inbox->next('football')['sequence']);
+        $this->assertSame([], glob($inbox->quarantineRoot().'/superseded-*'));
     }
 
     /** @return array<string, mixed> */

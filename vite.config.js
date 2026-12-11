@@ -15,6 +15,7 @@ export default defineConfig({
                 'resources/users/js/app.js',
                 'resources/users/js/platformAlerts.js',
                 'resources/users/js/marketVectorsGuide.js',
+                'resources/users/js/matchVolume.js',
                 'resources/users/css/odds-monitor.css',
                 'resources/users/js/odds-monitor.js',
                 'resources/users/js/sports/football.js',

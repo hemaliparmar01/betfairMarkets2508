@@ -318,6 +318,7 @@ class OddsMonitorSnapshot
         $lay = $runner['layOdds'] ?? null;
 
         return ['current' => (float) $current, 'from' => $from,
+            'previous' => is_numeric($runner['previousBackOdds'] ?? null) && is_finite((float) $runner['previousBackOdds']) && (float) $runner['previousBackOdds'] > 1 ? (float) $runner['previousBackOdds'] : null,
             'lay' => is_numeric($lay) && is_finite((float) $lay) && (float) $lay > 1 ? (float) $lay : null,
             'back_size' => $runner['backSize'] ?? null, 'lay_size' => $runner['laySize'] ?? null];
     }

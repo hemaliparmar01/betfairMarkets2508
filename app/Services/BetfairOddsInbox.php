@@ -11,6 +11,9 @@ class BetfairOddsInbox
 {
     private const MAX_DECODED_BYTES = 67108864;
 
+    /** @var array<string, array<string, mixed>> */
+    private array $sessionHealth = [];
+
     /** @param array<string, mixed> $event */
     public function append(string $sport, string $feed, string $id, array $event, int $sequence, float $receivedAt): void
     {
@@ -24,10 +27,10 @@ class BetfairOddsInbox
         if ($payload === false) {
             throw new RuntimeException('Cannot encode Betfair inbox delivery.');
         }
-        $this->import($sport, $feed, $id, $sequence, $receivedAt, $payload);
+        $this->import($sport, $feed, $id, $sequence, $receivedAt, $payload, $this->recordSession($record));
     }
 
-    public function import(string $sport, string $feed, string $id, int $sequence, float $receivedAt, string $payload): void
+    public function import(string $sport, string $feed, string $id, int $sequence, float $receivedAt, string $payload, ?float $liquiditySession = null): void
     {
         $directory = $this->directory($sport).'/'.sprintf('%020d', $sequence).'-'.hash('sha256', $feed.'|'.$id);
         $this->mkdir(dirname($directory));
@@ -40,7 +43,7 @@ class BetfairOddsInbox
         $this->mkdir($staging);
         try {
             $this->write($staging.'/record.gz', $payload);
-            $this->write($staging.'/meta.json', json_encode(['feed' => $feed, 'received_at' => $receivedAt, 'ready_at' => microtime(true)], JSON_THROW_ON_ERROR));
+            $this->write($staging.'/meta.json', json_encode(['feed' => $feed, 'received_at' => $receivedAt, 'ready_at' => microtime(true), 'liquidity_session' => $liquiditySession], JSON_THROW_ON_ERROR));
             if (! rename($staging, $directory)) {
                 throw new RuntimeException('Cannot publish Betfair inbox delivery.');
             }
@@ -55,14 +58,7 @@ class BetfairOddsInbox
     /** @return array<string, mixed>|null */
     public function next(string $sport): ?array
     {
-        foreach ($this->ready($sport) as $directory) {
-            $record = $this->readDelivery($sport, $directory);
-            if ($record !== null) {
-                return $record;
-            }
-        }
-
-        return null;
+        return $this->nextBatch($sport, limit: 1)[0] ?? null;
     }
 
     public function quarantineRoot(): string
@@ -161,45 +157,92 @@ class BetfairOddsInbox
         $bytes = 0;
         $examined = 0;
         $deadline = microtime(true) + 5;
-        foreach ($this->ready($sport) as $directory) {
-            if (++$examined > 1000 || microtime(true) >= $deadline) {
-                break;
-            }
-            if (! $distinctSequences && $records !== [] && (int) substr(basename($directory), 0, 20) !== $records[0]['sequence']) {
-                break;
-            }
-            $feed = app(BetfairInboxIndex::class)->feed($this->directory($sport), $directory);
-            if ($records !== [] && $feed !== null && $feed !== $records[0]['feed']) {
-                if ($distinctSequences) {
+        $this->sessionHealth = [];
+        do {
+            $advanced = false;
+            foreach ($this->ready($sport) as $directory) {
+                if (++$examined > 1000 || microtime(true) >= $deadline) {
+                    break;
+                }
+                if (! $distinctSequences && $records !== [] && (int) substr(basename($directory), 0, 20) !== $records[0]['sequence']) {
+                    break;
+                }
+                $feed = app(BetfairInboxIndex::class)->feed($this->directory($sport), $directory);
+                if ($records !== [] && $feed !== null && $feed !== $records[0]['feed']) {
+                    if ($distinctSequences) {
+                        continue;
+                    }
+                    break;
+                }
+                $record = $this->readDelivery($sport, $directory);
+                if ($record === null) {
+                    $advanced = true;
+
                     continue;
                 }
-                break;
-            }
-            $record = $this->readDelivery($sport, $directory);
-            if ($record === null) {
-                continue;
-            }
-            if ($records !== [] && $record['feed'] !== $records[0]['feed']) {
-                if ($distinctSequences) {
-                    continue;
+                if ($records !== [] && $record['feed'] !== $records[0]['feed']) {
+                    if ($distinctSequences) {
+                        continue;
+                    }
+                    break;
                 }
-                break;
+                if ($records !== [] && ((! $includePartialEvents && ! $record['advance_cursor']) || in_array($record['id'], array_column($records, 'id'), true))) {
+                    break;
+                }
+                $records[] = $record;
+                $bytes += strlen(json_encode($record['event'], JSON_THROW_ON_ERROR));
+                if ((! $includePartialEvents && ! $record['advance_cursor']) || count($records) >= max(1, min(100, $limit)) || $bytes >= 8388608) {
+                    break;
+                }
             }
-            if ($records !== [] && ((! $includePartialEvents && ! $record['advance_cursor']) || in_array($record['id'], array_column($records, 'id'), true))) {
-                break;
-            }
-            $records[] = $record;
-            $bytes += strlen(json_encode($record['event'], JSON_THROW_ON_ERROR));
-            if ((! $includePartialEvents && ! $record['advance_cursor']) || count($records) >= max(1, min(100, $limit)) || $bytes >= 8388608) {
-                break;
-            }
-        }
+
+        } while ($records === [] && $advanced && $examined < 1000 && microtime(true) < $deadline);
 
         if ($records !== []) {
             $records[0]['batch_bytes'] = $bytes;
         }
 
         return $records;
+    }
+
+    /** @param array<string, mixed> $record */
+    private function recordSession(array $record): ?float
+    {
+        $event = $record['event'] ?? [];
+        $latest = null;
+        do {
+            $session = $event['_liquidity_session'] ?? null;
+            if (! is_numeric($session) || ! is_finite((float) $session) || (float) $session <= 0) {
+                return null;
+            }
+            $latest = max($latest ?? 0, (float) $session);
+            $event = $event['_next_event'] ?? [];
+        } while ($event !== []);
+
+        return $latest;
+    }
+
+    private function superseded(string $sport, string $feed, mixed $session): bool
+    {
+        if (in_array($sport, ['horseracing', 'greyhounds'], true) || ! in_array($feed, ['prematch', 'live'], true)
+            || ! is_numeric($session) || ! is_finite((float) $session) || (float) $session <= 0) {
+            return false;
+        }
+        $health = $this->sessionHealth[$feed] ??= racingFeedHealth($feed);
+        $current = $health['session'] ?? null;
+
+        return $health['state'] === 'live' && is_numeric($current) && is_finite((float) $current)
+            && (float) ($health['last_frame_at'] ?? 0) >= floor((float) $current)
+            && (float) $session < (float) $current && ! BetfairFeedSession::matches($session, $current);
+    }
+
+    private function archiveSessionDelivery(string $sport, string $directory): void
+    {
+        $target = $this->quarantineTarget('superseded', $sport);
+        if (! rename($directory, $target)) {
+            throw new RuntimeException('Cannot archive superseded Betfair session; original delivery retained.');
+        }
+        app(BetfairInboxIndex::class)->acknowledged($this->directory($sport), basename($directory));
     }
 
     /** @return array<string, mixed>|null */
@@ -211,14 +254,33 @@ class BetfairOddsInbox
             return null;
         }
         $meta = json_decode(file_get_contents($directory.'/meta.json'), true, flags: JSON_THROW_ON_ERROR);
+        if ($this->superseded($sport, (string) ($meta['feed'] ?? ''), $meta['liquidity_session'] ?? null)) {
+            $this->archiveSessionDelivery($sport, $directory);
+
+            return null;
+        }
         if ($this->stale($meta)) {
             $this->retireDelivery($sport, $directory);
 
             return null;
         }
+        $record = null;
+        if (! is_numeric($meta['liquidity_session'] ?? null)) {
+            $record = $this->decode(file_get_contents($directory.'/record.gz'));
+            $session = $this->recordSession($record);
+            if ($this->superseded($sport, (string) $record['feed'], $session)) {
+                $this->archiveSessionDelivery($sport, $directory);
+
+                return null;
+            }
+            if ($session !== null) {
+                $meta['liquidity_session'] = $session;
+                $this->write($directory.'/meta.json', json_encode($meta, JSON_THROW_ON_ERROR));
+            }
+        }
         $parts = $directory.'/parts';
         if (! is_dir($parts)) {
-            $record = $this->decode(file_get_contents($directory.'/record.gz'));
+            $record ??= $this->decode(file_get_contents($directory.'/record.gz'));
             $limit = max(1, min(2048, (int) config('services.betfair_inbox_batch_observations', 256)));
             $count = 0;
             foreach ($this->chunks($record['event'], $limit, $record['received_at']) as $index => $event) {

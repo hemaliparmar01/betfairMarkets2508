@@ -126,6 +126,13 @@
         </span>
     </a>
 
+    <a data-match-volume-card href="{{ route(app()->isLocale('ka') ? 'volume-rating.ka' : 'volume-rating.en') }}" @class(['group flex min-w-[190px] items-center gap-3 rounded-lg border bg-[rgb(var(--surface))] !p-[8px] transition duration-200', 'border-[var(--border-neutral-5-5)] hover:border-[var(--border-brand-15-2)] hover:shadow-sm', 'border-l-[3px] !border-l-[var(--border-brand-15-2)] shadow-sm' => request()->routeIs('volume-rating.*')])>
+        <span class="flex size-10 shrink-0 items-center justify-center rounded-md bg-[var(--surface-neutral-0-11)] text-[var(--text-brand-15)]">
+            <svg class="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M4 20h16M7 16v-4m5 4V5m5 11V9"/></svg>
+        </span>
+        <span class="flex flex-col leading-tight"><span class="font-semibold text-[var(--text-brand-70)]">{{ app()->isLocale('ka') ? 'მატჩების ვოლუმი' : 'Match Volume' }}</span><span class="mt-1 text-xs font-normal text-[var(--text-brand-40)]">{{ app()->isLocale('ka') ? 'Betfair-ის მოცულობის რეიტინგი' : 'Betfair volume ranking' }}</span></span>
+    </a>
+
     <a href="{{ route('football.pinnacle-odds') }}" @class(['group flex min-w-[190px] items-center gap-3 rounded-lg border bg-[rgb(var(--surface))] !p-[8px] transition duration-200','border-[var(--border-neutral-5-5)] hover:border-[var(--border-danger-15)] hover:shadow-sm','border-l-[3px] !border-l-[var(--border-danger-15)] shadow-sm' => request()->routeIs('football.pinnacle-odds')])>
         <span class="flex size-10 shrink-0 items-center justify-center rounded-md bg-[var(--surface-neutral-0-12)] text-[var(--text-danger-15)]">
             <i class="fas fa-arrow-trend-down" aria-hidden="true"></i>
