@@ -576,4 +576,41 @@ class HorseRacingRealtimeTest extends TestCase
         $customer->update(['trial_ends_at' => now()->subDay()]);
         $this->postJson('/broadcasting/auth', ['channel_name' => 'private-sports.horseracing.odds.456', 'socket_id' => '123.456'])->assertForbidden();
     }
+
+    public function test_real_provider_matched_survives_ingestion_and_broadcast_but_missing_data_is_not_reused(): void
+    {
+        $event = $this->event();
+        $event['markets'][0]['matched'] = 4500;
+        $this->process(9001, $event);
+        $race = $this->race();
+        $packets = app(HorseRacingOddsStream::class)->packets($race);
+        $this->assertEquals(4500, $packets[0]['runners'][0]['matched']);
+        $this->assertEquals(4500, $packets[0]['runners'][0]['matched_volume']['market_total']);
+        $this->assertArrayNotHasKey('_matched_volume_history', $packets[0]);
+        $this->process(9002, $this->event());
+        $packets = app(HorseRacingOddsStream::class)->packets($this->race());
+        $this->assertNull($packets[0]['runners'][0]['matched']);
+        $this->assertNull($packets[0]['runners'][0]['matched_volume']['market_total']);
+    }
+
+    public function test_horse_matched_only_updates_change_total_and_share_without_changing_the_odds(): void
+    {
+        $event = $this->event();
+        $event['markets'][0]['matched'] = 100;
+        $event['markets'][] = array_replace($event['markets'][0], ['runnerId' => '22', 'runner' => 'Second Horse', 'backOdds' => 3.5, 'matched' => 300]);
+        $event['markets'][] = array_replace($event['markets'][0], ['marketId' => 'place-456', 'marketType' => 'PLACE', 'matched' => 9999]);
+        $this->process(9101, $event);
+        $event['markets'][0]['matched'] = 200;
+        $this->process(9102, $event);
+        $packets = app(HorseRacingOddsStream::class)->packets($this->race());
+        $runners = array_merge(...array_column($packets, 'runners'));
+        $win = array_values(array_filter($runners, static fn (array $runner): bool => $runner['marketType'] === 'WIN'));
+        $this->assertCount(2, $win);
+        $this->assertEquals(200, $win[0]['matched']);
+        $this->assertEquals(500, $win[0]['matched_volume']['market_total']);
+        $this->assertEquals(40, $win[0]['matched_volume']['share_pct']);
+        $this->assertSame('GBP', $win[0]['matched_volume']['currency']);
+        $this->assertEquals(2.4, $win[0]['currentBackOdds']);
+        $this->assertEquals(60, $win[1]['matched_volume']['share_pct']);
+    }
 }

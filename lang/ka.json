@@ -2482,5 +2482,18 @@
     ":count contact messages deleted.": ":count შეტყობინება წაიშალა.",
     "Some selected customers are no longer available. Refresh and try again.": "ზოგი არჩეული მომხმარებელი აღარ არის ხელმისაწვდომი. განაახლეთ გვერდი და სცადეთ ხელახლა.",
     "Cancel recurring subscriptions before deleting these customers.": "მომხმარებლების წაშლამდე გააუქმეთ მათი ავტომატურად განახლებადი გამოწერები.",
-    "The spam count changed. Refresh and confirm again.": "სპამის რაოდენობა შეიცვალა. განაახლეთ გვერდი და ხელახლა დაადასტურეთ."
+    "The spam count changed. Refresh and confirm again.": "სპამის რაოდენობა შეიცვალა. განაახლეთ გვერდი და ხელახლა დაადასტურეთ.",
+    "Matched": "დადებული თანხა",
+    "Exchange currency": "ბირჟის ვალუტა",
+    "Provider volume unavailable": "პროვაიდერის მოცულობა მიუწვდომელია",
+    "5m history pending": "5 წუთის ისტორია გროვდება",
+    "Volume delayed": "მოცულობა დაგვიანებულია",
+    "Back pressure": "Back ზეწოლა",
+    "Lay pressure": "Lay ზეწოლა",
+    "Matched volume trend": "შესაბამისი მოცულობის დინამიკა",
+    "Observed odds and volume signal; not trade direction or a prediction": "კოეფიციენტებისა და მოცულობის სიგნალი; არ არის გარიგების მიმართულება ან პროგნოზი",
+    "Matched volume comes from the provider. A 5-minute signal needs a full history window and is not a prediction.": "მოცულობას გვაწვდის პროვაიდერი. 5-წუთიან სიგნალს სრული ისტორია სჭირდება; ეს არ არის პროგნოზი.",
+    "Sizes are available offers, not matched trades.": "მოცულობები ხელმისაწვდომი შეთავაზებებია და არა დადებული ფსონები.",
+    "Volume updates about once a minute": "მოცულობა ახლდება დაახლოებით ყოველ წუთში",
+    "Market inflow, last 5m": "ბაზარზე შემოსული თანხა, ბოლო 5 წთ"
 }

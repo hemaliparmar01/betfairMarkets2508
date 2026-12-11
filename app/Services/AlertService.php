@@ -441,13 +441,14 @@ class AlertService
                 return (int) $placeholderId;
             }
         }
+        $sourceKickoff = preg_match('/\b(\d{1,2}\h+[\p{L}.]+\h+20\d{2}\h*\(\d{1,2}:\d{2}\))/u', $context, $kickoff) ? $kickoff[1] : null;
         $versusTeams = $this->versusSourceTeams($context);
         $hasTeams = $versusTeams !== null;
         $teams = $hasTeams ? [null, ...$versusTeams] : [];
         $fallback = fn (?string $home = null, ?string $away = null, ?string $competition = null): ?int => $this->unresolvedSource($message, $signal, [
-            'goal' => $goal, 'settlement' => $settlement, 'home' => $home, 'away' => $away, 'competition' => $competition,
+            'kickoff' => $sourceKickoff, 'goal' => $goal, 'settlement' => $settlement, 'home' => $home, 'away' => $away, 'competition' => $competition,
             'score' => $hasScore ? $score[1].' - '.$score[2] : null, 'minute' => $hasMinute ? $minute[1] : null,
-            'status' => $hasMinute || preg_match('/^\h*LIVE\b/imu', $text) ? 'Live' : '—',
+            'status' => $hasMinute || preg_match('/^\h*[\p{P}\p{S}]*\h*LIVE\b/imu', $text) ? 'Live' : '—',
         ]);
         if (! $hasTeams && $goal) {
             $hasTeams = preg_match('/\bgo+a+l+!?\h+([^\n]+?)\h+\d{1,2}\h*[-:]\h*\d{1,2}\h+([^\n]+?)(?=\h+@|\n|$)/iu', $text, $teams);
@@ -587,13 +588,18 @@ class AlertService
                 'home' => $record->team1, 'away' => $record->team2, 'competition' => $record->tournament]);
         }
         $oddsRecord = $candidates->first(static fn (FootballMatch $match): bool => filled($match->betfair_match_id));
-        $match = array_replace($record->payload, ['team1' => $this->sourceTeamDisplayName($record->team1, $wrappedTeams, 'home'),
-            'team2' => $this->sourceTeamDisplayName($record->team2, $wrappedTeams, 'away'),
-            'tournament' => $record->tournament, 'timestamp' => (int) $record->start_timestamp, 'result_status' => $record->result_status]);
+        $sameSourceTeam = static fn (string $canonical, string $extracted): bool => FootballFixtureNames::similarity($normalizeTeam($canonical), $normalizeTeam($extracted)) >= $requiredSimilarity
+            || FootballFixtureNames::mentionScore($extracted, $canonical) === 100;
+        $useExtractedNames = $versusTeams !== null && ! preg_match('/(?:^|\h)\p{L}(?=\h|$)/u', $home.' '.$away)
+            && $sameSourceTeam($record->team1, $home) && $sameSourceTeam($record->team2, $away);
+        $match = array_replace($record->payload, ['team1' => $useExtractedNames ? $home : $this->sourceTeamDisplayName($record->team1, $wrappedTeams, 'home'),
+            'team2' => $useExtractedNames ? $away : $this->sourceTeamDisplayName($record->team2, $wrappedTeams, 'away'),
+            'tournament' => $useExtractedNames && filled($competition) ? $competition : $record->tournament,
+            'timestamp' => (int) $record->start_timestamp, 'result_status' => $record->result_status]);
         $matchId = filled($record->sports_api_pro_match_id) ? $record->sports_api_pro_match_id : ($oddsRecord === null ? null : 'betfair:'.$oddsRecord->betfair_match_id);
         unset($match['internal_backup']);
         if ($matchId === null) {
-            return $fallback($match['team1'], $match['team2'], $record->tournament);
+            return $fallback($match['team1'], $match['team2'], $match['tournament']);
         }
         if (! $goal && MatchBackup::isHidden($match, 'football')) {
             return null;
@@ -650,14 +656,11 @@ class AlertService
             return $id;
         }
         $drawRecord = $oddsRecord ?? $record;
-        $drawRecord->load(['markets' => fn ($query) => $query->where('market_type', 'HALF_TIME')]);
-        $draws = $drawRecord->markets->filter(fn ($runner): bool => in_array(strtolower(trim($runner->runner ?? '')), ['the draw', 'draw', 'x'], true)
-            && $runner->lay_odds > 1 && $runner->lay_odds <= 1000 && empty($runner->payload['suspended']) && ! in_array($runner->payload['market_status'] ?? 'OPEN', ['SUSPENDED', 'CLOSED'], true) && $runner->updated_at->gt(now()->subMinutes(2)));
         $context = ['provider' => 'telegram_source', 'signal' => $signal, 'source_message_id' => $message['message_id'],
-            'match_status' => $match['result_status'] ?? $record->result_status,
+            'source_kickoff' => $sourceKickoff, 'match_status' => $match['result_status'] ?? $record->result_status,
             'betfair_match_id' => $oddsRecord?->betfair_match_id,
             'betfair_back' => $oddsRecord === null ? null : $this->sourceSignalBack($oddsRecord, $signal),
-            'draw_lay' => $signal['is_ltd'] && $draws->count() === 1 ? $draws->first()->lay_odds : null];
+            'draw_lay' => $signal['is_ltd'] ? $this->sourceDrawLay($drawRecord) : null];
         if ($hasMinute && $context['match_status'] === 'Live') {
             $context['minute'] = $minute[1];
         }
@@ -689,14 +692,15 @@ class AlertService
             $away = trim($names[2]);
             for ($offset = 0; $offset < 2; $offset++) {
                 $continuation = $lines[$next + $offset] ?? '';
-                if (! preg_match('/^(?:de|da|do|dos|das|del|of|Clube|Club|United|City|Town|Athletic|Hotspur)\b[\p{L}\p{M}\h.\x{0027}\x{2019}-]*$/iu', $continuation)) {
+                if (! preg_match('/^[\p{L}][\p{L}\p{M}\h.\x{0027}\x{2019}-]*$/u', $continuation)
+                    || preg_match('/^(?:Total|Over|Under|Status|Accepted|Football|League|Market|LIVE|Registration|Download|A goal|Goal in|Leave|Reply|Share|CODE|Betfair|Pinnacle)\b/iu', $continuation)) {
                     break;
                 }
                 $away .= ' '.$continuation;
             }
             $plausible = static fn (string $name): bool => preg_match('/^\p{L}/u', $name) === 1
                 && preg_match('/\p{L}{3}/u', $name) === 1
-                && ! preg_match('/^(?:Status|Accepted|Football|League|Market|Total|Registration|Download)\b/iu', $name);
+                && ! preg_match('/^(?:Status|Accepted|Football|League|Market|Total|Registration|Download|Leave|eave|Reply|Share|Comment)\b/iu', $name);
             if ($plausible($home) && $plausible($away)) {
                 $pairs[] = [$home, $away];
             }
@@ -751,7 +755,8 @@ class AlertService
     /** @param array<string, mixed> $message @param array<string, mixed>|null $signal @param array<string, mixed> $details */
     private function unresolvedSource(array $message, ?array $signal, array $details): ?int
     {
-        if (! config('services.telegram.allow_unresolved_source')) {
+        $clearSourceNames = $this->versusSourceTeams(implode("\n", array_filter([$details['home'] ?? '', 'VS', $details['away'] ?? '']))) !== null;
+        if (! config('services.telegram.allow_unresolved_source') && ! $clearSourceNames) {
             return null;
         }
         if (! $details['goal'] && $signal !== null) {
@@ -805,7 +810,7 @@ class AlertService
             'team1' => $names[0] ?? $name($details['home']), 'team2' => $names[1] ?? $name($details['away']),
             'tournament' => $parentPayload['league'] ?? ($details['competition'] ?: '—'), 'result_status' => $details['status']];
         $context = ['provider' => 'telegram_source', 'signal' => $signal, 'source_message_id' => $message['message_id'],
-            'unresolved_fixture' => true, 'match_status' => $details['status'], 'score' => $details['score'], 'minute' => $details['minute']];
+            'source_kickoff' => $details['kickoff'] ?? null, 'unresolved_fixture' => true, 'match_status' => $details['status'], 'score' => $details['score'], 'minute' => $details['minute']];
         if ($parent !== null) {
             $context['parent_alert_id'] = $parent->id;
             $context['score'] ??= '—';
@@ -1159,19 +1164,59 @@ class AlertService
     }
 
     /** @param array<string, mixed> $signal */
+    private function sourceMarketQuotes(FootballMatch $fixture, string $type): array
+    {
+        $snapshot = getInRedis('Football:matches', readOnly: true, matchKeys: [$fixture->unique_key]) ?? [];
+        $cached = $snapshot[$fixture->unique_key] ?? null;
+        $quotes = [];
+        foreach ($cached['markets'] ?? [] as $market) {
+            foreach ($market as $runner) {
+                if (($runner['marketType'] ?? '') === $type) {
+                    $quotes[] = $runner;
+                }
+            }
+        }
+        if ($quotes !== []) {
+            return $quotes;
+        }
+
+        return $fixture->markets()->where('market_type', $type)->get()->map(static fn ($row): array => $row->payload + [
+            'runner' => $row->runner, 'backOdds' => $row->current_back_odds, 'backSize' => $row->back_size,
+            'layOdds' => $row->lay_odds, 'laySize' => $row->lay_size, 'odds_history_processed_at' => $row->updated_at?->timestamp,
+        ])->all();
+    }
+
+    private function validSourcePrice(array $quote, string $side): ?float
+    {
+        $price = $side === 'back' ? ($quote['backOdds'] ?? $quote['currentBackOdds'] ?? null) : ($quote['layOdds'] ?? null);
+        $observed = $quote['liquidity_updated_at'] ?? $quote['odds_history_processed_at'] ?? null;
+        if (! is_numeric($price) || ! is_finite((float) $price) || $price <= 1 || $price > 1000
+            || ! is_numeric($observed) || $observed < microtime(true) - 75 || $observed > microtime(true) + 5
+            || ! empty($quote['suspended']) || in_array($quote['market_status'] ?? 'OPEN', ['SUSPENDED', 'CLOSED'], true)
+            || ($side === 'back' && (! is_numeric($quote['backSize'] ?? null) || $quote['backSize'] <= 0))) {
+            return null;
+        }
+
+        return (float) $price;
+    }
+
+    private function sourceDrawLay(FootballMatch $fixture): ?float
+    {
+        $quotes = array_values(array_filter($this->sourceMarketQuotes($fixture, 'HALF_TIME'), fn (array $quote): bool => in_array(strtolower(trim($quote['runner'] ?? '')), ['the draw', 'draw', 'x'], true) && $this->validSourcePrice($quote, 'lay') !== null));
+
+        return count($quotes) === 1 ? $this->validSourcePrice($quotes[0], 'lay') : null;
+    }
+
     private function sourceSignalBack(FootballMatch $fixture, array $signal): ?float
     {
-        $quotes = $fixture->markets()->where('market_type', $signal['market_type'])->get()->filter(function ($row) use ($fixture, $signal): bool {
-            $quote = $row->payload;
-            $price = $quote['backOdds'] ?? $quote['currentBackOdds'] ?? null;
-            $size = $quote['backSize'] ?? $row->back_size;
-            $observed = $quote['liquidity_updated_at'] ?? $quote['odds_history_processed_at'] ?? $row->updated_at?->timestamp;
-            if (! is_numeric($price) || ! is_finite((float) $price) || $price <= 1 || $price > 1000
-                || ! is_numeric($size) || $size <= 0 || ! is_numeric($observed) || $observed < microtime(true) - 75 || $observed > microtime(true) + 5
-                || ! empty($quote['suspended']) || in_array($quote['market_status'] ?? 'OPEN', ['SUSPENDED', 'CLOSED'], true)) {
+        if (($signal['market_type'] ?? 'SOURCE_UNMAPPED') === 'SOURCE_UNMAPPED') {
+            return null;
+        }
+        $quotes = array_values(array_filter($this->sourceMarketQuotes($fixture, $signal['market_type']), function (array $quote) use ($fixture, $signal): bool {
+            if ($this->validSourcePrice($quote, 'back') === null) {
                 return false;
             }
-            $name = trim((string) ($quote['runner'] ?? $row->runner));
+            $name = trim((string) ($quote['runner'] ?? ''));
             if ($signal['family'] === 'total_goals') {
                 return preg_match('/^'.preg_quote($signal['selection'], '/').'\\h*'.preg_quote((string) $signal['points'], '/').'(?:\\h*Goals?)?$/iu', $name) === 1;
             }
@@ -1183,9 +1228,9 @@ class AlertService
             }
 
             return app(FootballSyncController::class)->teamSimilarity($name, $signal['selection'] === 'home' ? $fixture->team1 : $fixture->team2) >= 80;
-        });
+        }));
 
-        return $quotes->count() === 1 ? (float) ($quotes->first()->payload['backOdds'] ?? $quotes->first()->payload['currentBackOdds']) : null;
+        return count($quotes) === 1 ? $this->validSourcePrice($quotes[0], 'back') : null;
     }
 
     /** @return array{source: string, market_id: string, home: float, draw: float, away: float}|null */
@@ -1321,6 +1366,7 @@ class AlertService
                     if ($alert->type === 'ltd' && isset($payload['context']['signal'], $payload['context']['betfair_match_id'])) {
                         $fixtures = FootballMatch::query()->where('betfair_match_id', $payload['context']['betfair_match_id'])->get();
                         $payload['context']['betfair_back'] = $fixtures->count() === 1 ? $this->sourceSignalBack($fixtures->first(), $payload['context']['signal']) : null;
+                        $payload['context']['draw_lay'] = $fixtures->count() === 1 && $payload['context']['signal']['is_ltd'] ? $this->sourceDrawLay($fixtures->first()) : null;
                     }
                     if (in_array($alert->type, ['ht00', '00_70'], true)) {
                         $quote = $this->betfairMatchOdds((string) $alert->match_id, $payload['score'] ?? null);
@@ -1463,6 +1509,7 @@ class AlertService
                 return "🟢 BF MARKETS | ALERT DETECTED\n\n🎯 Filter: {$label}\n{$base}\n📊 Market: {$signal['label']}\n⏱ Status: {$status}"
                     .(($payload['context']['unresolved_fixture'] ?? false) && $payload['minute'] === null ? ' | Time: —' : ($status === 'Prematch' || $payload['minute'] === null ? '' : " | Time: {$time}' min"))
                     .($status === 'Prematch' ? '' : " | Score: {$score}")
+                    .(empty($payload['context']['source_kickoff']) ? '' : "\n🗓 Kickoff (source time): ".$payload['context']['source_kickoff'])
                     ."\n📈 Betfair Back Odds: ".($quote === null ? '— (currently unavailable)' : number_format($quote, 2))
                     .($signal['is_ltd'] ? "\n📈 1st Half Draw Odds: ".(isset($payload['context']['draw_lay']) ? number_format($payload['context']['draw_lay'], 2) : '—')."\n📊 Action: LAY THE DRAW (LTD)" : '')
                     ."\n\n⚠️ Informational signal only. Trade responsibly.";

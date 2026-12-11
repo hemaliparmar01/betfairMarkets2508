@@ -29,12 +29,14 @@ class HorseRacingOddsStream
         $runners = [];
         $now = microtime(true);
         $feed = $now >= (int) $match['timestamp'] - 600 && $now < (int) $match['timestamp'] ? racingFeedHealth('horse_prematch') : [];
-        foreach ($match['markets'] ?? [] as $market) {
+        foreach ($match['markets'] ?? [] as $key => $market) {
+            $matched = HorseMatchedVolume::summaries($market, $match['_matched_volume_history'][$key] ?? [], $now, $feed);
             foreach ($market as $runner) {
+                $runner['matched_volume'] = $matched[BetfairMatchedVolume::identity($runner)];
                 $runner['estimated_pressure'] = $now >= (int) $match['timestamp'] - 600 && ($now < (int) $match['timestamp'] || ! empty($runner['_estimated_pressure']))
                     ? HorseRacingMarketPressure::summary($runner['_estimated_pressure'] ?? [], $match, $now, $feed) : null;
                 $runners[] = array_intersect_key($runner, array_flip(['marketId', 'marketType', 'runnerId', 'runner', 'handicap', 'sortPriority', 'number',
-                    'initialBackOdds', 'initialBackOddsTimestamp', 'opening_odds_source', 'currentBackOdds', 'previousBackOdds', 'backSize', 'layOdds', 'previousLayOdds', 'laySize', 'odds_direction', 'pressure_type', 'pressure_amount', 'pressure_source', 'estimated_pressure']));
+                    'initialBackOdds', 'initialBackOddsTimestamp', 'opening_odds_source', 'currentBackOdds', 'previousBackOdds', 'backSize', 'layOdds', 'previousLayOdds', 'laySize', 'odds_direction', 'pressure_type', 'pressure_amount', 'pressure_source', 'estimated_pressure', 'matched', 'matched_volume']));
             }
         }
         $chunks = [];

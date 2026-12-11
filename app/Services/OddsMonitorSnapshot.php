@@ -203,6 +203,7 @@ class OddsMonitorSnapshot
                 && ! in_array($runner['market_status'] ?? 'OPEN', ['SUSPENDED', 'CLOSED'], true)));
             $sides = OddsMonitorMarkets::sides($market, $sport);
             $cells = [];
+            $volumeRunners = [];
             foreach ($sides as $side) {
                 $candidates = array_values(array_filter($runners, fn (array $runner): bool => $this->selection($runner, $side, $entry)));
                 $candidates = BetfairFootballTotals::preferDedicated($candidates, $type);
@@ -211,7 +212,19 @@ class OddsMonitorSnapshot
                     $dedicated = array_values(array_filter($candidates, static fn (array $runner): bool => ($runner['marketType'] ?? '') === $preferred));
                     $candidates = $dedicated !== [] ? $dedicated : $candidates;
                 }
+                if (count($candidates) === 1) {
+                    $volumeRunners[$side] = $candidates[0];
+                }
                 $cells[$side] = ['betfair' => count($candidates) === 1 ? $this->quote($candidates[0]) : null, 'pinnacle' => $pin[$id][$side] ?? null];
+            }
+            $volumeMarketIds = array_unique(array_column($volumeRunners, 'marketId'));
+            $volumeBook = count($volumeRunners) === count($sides) && count($volumeMarketIds) === 1
+                ? array_filter($runners, static fn (array $runner): bool => (string) ($runner['marketId'] ?? '') === (string) reset($volumeMarketIds)) : [];
+            $volume = BetfairMatchedVolume::book($volumeBook);
+            foreach ($sides as $side) {
+                $runner = $volumeRunners[$side] ?? [];
+                $cells[$side]['matched'] = BetfairMatchedVolume::amount($runner['matched'] ?? null);
+                $cells[$side]['matched_share'] = $volume['shares'][BetfairMatchedVolume::identity($runner)] ?? null;
             }
             if ($sport === 'basketball' && is_numeric($market) && ! array_filter($cells, static fn (array $cell): bool => $cell['betfair'] !== null || $cell['pinnacle'] !== null)) {
                 continue;
@@ -225,6 +238,7 @@ class OddsMonitorSnapshot
             $matches[] = ['id' => (string) $id, 'home' => (string) ($entry['team1'] ?? ''), 'away' => (string) ($entry['team2'] ?? ''),
                 'league' => $league, 'country' => $country, 'league_key' => $country.'|'.$league, 'priority' => $rank === 0 ? PHP_INT_MAX - 1 : $rank,
                 'starts_at' => (int) $entry['timestamp'], 'remove_at' => (int) $entry['timestamp'] + 180,
+                'matched_total' => $volume['total'], 'matched_currency' => $volume['currency'],
                 'time' => CarbonImmutable::createFromTimestamp((int) $entry['timestamp'], $timezone)->format('H:i'), 'cells' => $cells];
         }
         usort($matches, static fn (array $a, array $b): int => ($sort === 'time' ? ($a['starts_at'] <=> $b['starts_at']) : 0)

@@ -8,6 +8,7 @@ use App\Jobs\PersistHorseRacingMatches;
 use App\Jobs\PublishHorseRacingOdds;
 use App\Models\HorseRacingMarket;
 use App\Models\HorseRacingMatch;
+use App\Services\HorseMatchedVolume;
 use App\Services\HorseRacingMarketPressure;
 use App\Services\HorseRacingOddsStream;
 use App\Services\MarketActivityLiquidity;
@@ -228,6 +229,7 @@ class HorseRacingSyncController extends Controller
                 if (($event['win_market_status'] ?? null) === 'SUSPENDED') {
                     if ($before !== null && ($before['market_status'] ?? '') !== 'SUSPENDED') {
                         $matches[$key]['market_status'] = 'SUSPENDED';
+                        unset($matches[$key]['_matched_volume_history']);
                         foreach ($matches[$key]['markets'] ?? [] as $marketKey => $selections) {
                             foreach ($selections as $selectionKey => $selection) {
                                 unset($matches[$key]['markets'][$marketKey][$selectionKey]['_estimated_pressure']);
@@ -276,6 +278,8 @@ class HorseRacingSyncController extends Controller
                     $selectionKey = $runner['runnerId'].'|'.($runner['handicap'] ?? 0);
                     $previous = $before['markets'][$marketKey][$selectionKey] ?? [];
                     $quote = $runner;
+                    $quote['matched'] ??= null;
+                    $runner['matched'] = $quote['matched'];
                     $runner = array_replace($previous, $runner);
                     if (empty($quote['liquidity_session'])) {
                         unset($runner['liquidity_session'], $runner['liquidity_feed']);
@@ -353,6 +357,13 @@ class HorseRacingSyncController extends Controller
                     $mean = $returns === [] ? 0 : array_sum($returns) / count($returns);
                     $deviation = $returns === [] ? 0 : sqrt(array_sum(array_map(static fn (float $value): float => ($value - $mean) ** 2, $returns)) / count($returns)) * 100;
                     $race['market_indicators'][$marketKey] = ['favorite_id' => $favorite['runnerId'] ?? null, 'favorite_back_size' => $favorite['backSize'] ?? 0, 'volatility' => $deviation > 15 ? 'high' : ($deviation > 5 ? 'medium' : 'low'), 'volatility_percent' => $deviation];
+                }
+                $race['_matched_volume_history'] = [];
+                foreach ($markets as $marketKey => $runners) {
+                    $state = HorseMatchedVolume::observe($runners, $before['_matched_volume_history'][$marketKey] ?? [], (int) $race['timestamp'], (float) ($event['_received_at'] ?? $now), $now, $continuityHealth['horse_prematch'] ?? racingFeedHealth('horse_prematch'));
+                    if ($state !== []) {
+                        $race['_matched_volume_history'][$marketKey] = $state;
+                    }
                 }
                 $race['markets'] = $markets;
                 $race['_odds_received_at'] = (float) ($event['_received_at'] ?? $now);
@@ -535,7 +546,7 @@ class HorseRacingSyncController extends Controller
         $now = now();
         foreach ($matches as $match) {
             $payload = $match;
-            unset($payload['markets']);
+            unset($payload['markets'], $payload['_matched_volume_history']);
             $rows[] = ['unique_key' => $match['unique_key'], 'betfair_match_id' => $match['betfair_match_id'], 'sports_api_pro_match_id' => $match['sportsApiPro_match_id'] ?? null, 'team1' => $match['team1'], 'team2' => $match['team2'], 'tournament' => $match['tournament'], 'start_timestamp' => $match['timestamp'], 'result_status' => $match['result_status'], 'minutes_status' => $match['minutes_status'], 'data_sync_complete' => $match['data_sync_complete'], 'payload' => json_encode($payload, JSON_THROW_ON_ERROR), 'created_at' => $now, 'updated_at' => $now];
             foreach ($match['markets'] ?? [] as $runners) {
                 foreach ($runners as $runner) {

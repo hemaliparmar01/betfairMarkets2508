@@ -32,6 +32,106 @@ client = TelegramClient(str(session), int(os.environ['TELEGRAM_API_ID']),
                         auto_reconnect=True)
 
 
+def tsv_team_header(payload):
+    """Recover the two name columns around VS without reading captions or footer text."""
+    import csv
+    import io
+    words = []
+    for row in csv.DictReader(io.StringIO(payload), delimiter='\t'):
+        try:
+            if row.get('level') != '5' or float(row['conf']) < 45:
+                continue
+            text = row['text'].strip()
+            words.append({'text': text, 'x': int(row['left']), 'y': int(row['top']),
+                          'w': int(row['width']), 'h': int(row['height'])})
+        except (KeyError, ValueError, TypeError):
+            continue
+        if len(words) >= 4096:
+            break
+    pairs = []
+    for vs in words:
+        if not re.fullmatch(r'vs\.?', vs['text'], re.I):
+            continue
+        center = vs['y'] + vs['h'] / 2
+        height = max(vs['h'], 8)
+        bottom = min([word['y'] for word in words if word['y'] > center
+                      and re.match(r'^(Total|Status|Over|Under|Registration|Download)\b', word['text'], re.I)]
+                     + [center + height * 2.5])
+        names = []
+        for side in ('home', 'away'):
+            candidates = []
+            for word in words:
+                middle = word['y'] + word['h'] / 2
+                if middle < center - height * 1.4 or word['y'] >= bottom:
+                    continue
+                if side == 'home' and word['x'] + word['w'] >= vs['x']:
+                    continue
+                if side == 'away' and word['x'] <= vs['x'] + vs['w']:
+                    continue
+                text = word['text'].strip('.,|()[]{}')
+                if not re.fullmatch(r"[^\W\d_][\w.'’/-]*", text, re.UNICODE):
+                    continue
+                if len(text) <= 2 and text.upper() not in {'CS', 'FC', 'AC', 'AS', 'SC', 'CF', 'US', 'IF'}:
+                    continue
+                candidates.append({**word, 'text': text})
+            lines = []
+            for word in sorted(candidates, key=lambda item: (item['y'] + item['h'] / 2, item['x'])):
+                middle = word['y'] + word['h'] / 2
+                line = next((line for line in lines if abs(line['center'] - middle) <= max(5, word['h'] * .7)), None)
+                if line is None:
+                    line = {'center': middle, 'words': []}
+                    lines.append(line)
+                line['words'].append(word)
+            name = ' '.join(word['text'] for line in lines for word in sorted(line['words'], key=lambda item: item['x']))
+            if len(name) < 3 or len(name) > 120 or re.search(r'\b(Football|League|Accepted|Leave|Reply|Registration|Download)\b', name, re.I):
+                break
+            names.append(name)
+        if len(names) == 2:
+            pairs.append(tuple(names))
+    unique = list(dict.fromkeys(pairs))
+    return f'Match: {unique[0][0]} VS {unique[0][1]}' if len(unique) == 1 else ''
+
+
+def hocr_team_header(payload):
+    """Tesseract 3 supplies word positions as hOCR rather than TSV."""
+    from html.parser import HTMLParser
+
+    class Words(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.word = None
+            self.depth = 0
+            self.rows = []
+
+        def handle_starttag(self, tag, attributes):
+            attributes = dict(attributes)
+            if self.word is not None:
+                self.depth += 1
+            elif 'ocrx_word' in attributes.get('class', '').split():
+                bbox = re.search(r'\bbbox (\d+) (\d+) (\d+) (\d+)', attributes.get('title', ''))
+                confidence = re.search(r'\bx_wconf (\d+)', attributes.get('title', ''))
+                if bbox and confidence:
+                    self.word = [*map(int, bbox.groups()), int(confidence.group(1)), '']
+                    self.depth = 1
+
+        def handle_data(self, data):
+            if self.word is not None:
+                self.word[-1] += data
+
+        def handle_endtag(self, tag):
+            if self.word is not None:
+                self.depth -= 1
+                if self.depth == 0:
+                    x, y, right, bottom, confidence, text = self.word
+                    self.rows.append(f'5\t1\t1\t1\t1\t1\t{x}\t{y}\t{right-x}\t{bottom-y}\t{confidence}\t{text.strip()}')
+                    self.word = None
+
+    parser = Words()
+    parser.feed(payload[:300000])
+    header = 'level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n'
+    return tsv_team_header(header + '\n'.join(parser.rows))
+
+
 async def main():
     if '--check' in sys.argv:
         print('Checking source connection...', flush=True)
@@ -61,6 +161,7 @@ async def main():
     print(f'Source channel resolved: {getattr(entity, "title", source)} (id={getattr(entity, "id", "unknown")}).', flush=True)
     ocr = shutil.which('tesseract')
     psm_option = '--psm'
+    modern_ocr = False
     if not ocr:
         print('Tesseract is unavailable. Telegram image alerts require it.', file=sys.stderr)
     else:
@@ -77,6 +178,7 @@ async def main():
         version = re.search(rb'\btesseract\s+(\d+)\.', version_text.lower())
         if version is None:
             raise SystemExit(f'Tesseract version could not be identified (exit {probe.returncode}).')
+        modern_ocr = int(version.group(1)) >= 4
         if int(version.group(1)) < 4:
             psm_option = '-psm'
         print(f'Telegram image OCR ready ({psm_option}).', flush=True)
@@ -107,11 +209,11 @@ async def main():
                     photo = await asyncio.wait_for(event.download_media(file=bytes), timeout=10)
                     fragments = []
                     if photo:
-                        for mode in ('6', '3'):
+                        for mode in ('11', '6', '3'):
                             process = await asyncio.create_subprocess_exec(
-                                ocr, 'stdin', 'stdout', psm_option, mode,
+                                ocr, 'stdin', 'stdout', psm_option, mode, *(['tsv' if modern_ocr else 'hocr'] if mode == '11' else []),
                                 stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-                                stderr=asyncio.subprocess.DEVNULL,
+                                stderr=asyncio.subprocess.DEVNULL, env={**os.environ, 'OMP_THREAD_LIMIT': '1'},
                             )
                             try:
                                 extracted, _ = await asyncio.wait_for(process.communicate(photo), timeout=10)
@@ -121,7 +223,8 @@ async def main():
                                 await process.wait()
                                 continue
                             if process.returncode == 0:
-                                fragment = extracted.decode('utf-8', errors='replace').strip()[:3000]
+                                fragment = extracted.decode('utf-8', errors='replace').strip()
+                                fragment = (tsv_team_header(fragment) if modern_ocr else hocr_team_header(fragment)) if mode == '11' else fragment[:3000]
                                 if fragment and fragment not in fragments:
                                     fragments.append(fragment)
                             else:
@@ -133,7 +236,7 @@ async def main():
                         image_text_cache[photo_id] = extracted_text
                 if extracted_text:
                     text = extracted_text + '\n' + text
-                    print(f'Source post {event.id} image OCR completed ({len(extracted_text.encode())} bytes, modes 6/3).', flush=True)
+                    print(f'Source post {event.id} image OCR completed ({len(extracted_text.encode())} bytes, layout-aware plus compatible text modes).', flush=True)
             except (OSError, asyncio.TimeoutError):
                 print('Could not read Telegram alert image.', file=sys.stderr)
         if not text.strip():

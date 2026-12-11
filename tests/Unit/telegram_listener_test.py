@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class TelegramListenerTest(unittest.TestCase):
-    def execute_listener(self, script, *, check=False, authorized=True, login=False, phone='', ocr_version=None, reply_failure=False, failed_ocr_mode=None, require_identified_agent=False):
+    def execute_listener(self, script, *, check=False, authorized=True, login=False, phone='', ocr_version=None, reply_failure=False, failed_ocr_mode=None, require_identified_agent=False, layout_tsv=None):
         handlers = []
         requests = []
         calls = []
@@ -108,9 +108,12 @@ class TelegramListenerTest(unittest.TestCase):
                         return ocr_version, None
                     expected_option = '-psm' if ocr_version.startswith(b'tesseract 3.') else '--psm'
                     self_test.assertEqual(args[:4], ('/usr/bin/tesseract', 'stdin', 'stdout', expected_option))
-                    self_test.assertIn(args[4], ('6', '3'))
+                    self_test.assertIn(args[4], ('11', '6', '3'))
                     calls.append(('ocr', args[4]))
                     self_test.assertEqual(data, b'test-image')
+                    if args[4] == '11':
+                        self_test.assertEqual(args[5], 'hocr' if ocr_version.startswith(b'tesseract 3.') else 'tsv')
+                        return (layout_tsv.encode() if layout_tsv else b'level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n'), None
                     if args[4] == failed_ocr_mode:
                         return b'', None
                     return (b'Jordan 0:0 Australia\nFootball. Friendlies. National Teams' if args[4] == '6' else b'Jordan\n0:0\nAustralia'), None
@@ -145,6 +148,26 @@ class TelegramListenerTest(unittest.TestCase):
                 os.umask(previous_umask)
         return calls, handlers, requests
 
+    def test_layout_ocr_keeps_wrapped_names_and_ignores_footer_and_logos(self):
+        header = 'level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n'
+        words = [(20,20,80,12,'Football'), (200,88,30,24,'VS'), (90,90,50,14,'Kairat'),
+                 (275,82,20,14,'CS'), (300,82,100,14,'Universitatea'), (275,100,65,14,'Craiova'),
+                 (20,135,40,14,'Total.'), (20,470,40,14,'Leave'), (200,470,30,20,'VS'), (280,470,65,14,'Craiova')]
+        tsv = header + ''.join(f'5\t1\t1\t1\t1\t{i}\t{x}\t{y}\t{w}\t{h}\t95\t{text}\n' for i,(x,y,w,h,text) in enumerate(words))
+        import ast
+        tree = ast.parse((ROOT/'server/telegram-listener.py').read_text())
+        functions = [node for node in tree.body if isinstance(node,ast.FunctionDef) and node.name in ['tsv_team_header','hocr_team_header']]
+        scope = {'re':__import__('re')}
+        exec(compile(ast.Module(body=functions,type_ignores=[]),'ocr-helper','exec'),scope)
+        # An unrelated footer VS must never compete with the card's pair.
+        self.assertEqual(scope['tsv_team_header'](tsv), 'Match: Kairat VS CS Universitatea Craiova')
+        hocr = ''.join(f'<span class="ocrx_word" title="bbox {x} {y} {x+w} {y+h}; x_wconf 95">{text}</span>' for x,y,w,h,text in words)
+        self.assertEqual(scope['hocr_team_header'](hocr), 'Match: Kairat VS CS Universitatea Craiova')
+        for location in ['main','server','local']:
+            _,_,requests=self.execute_listener(ROOT/location/'telegram-listener.py',ocr_version=b'tesseract 5.5.0',layout_tsv=tsv)
+            self.assertTrue(requests[0]['text'].startswith('Match: Kairat VS CS Universitatea Craiova\n'))
+        self.assertEqual(scope['tsv_team_header']('malformed TSV'), '')
+
     def test_identified_source_client_passes_the_http_gate_without_changing_authentication_or_payload(self):
         for location in ['server', 'local']:
             with self.subTest(location=location):
@@ -175,7 +198,7 @@ class TelegramListenerTest(unittest.TestCase):
             for version_text in [b'tesseract 3.04.00\n leptonica-1.72', b'tesseract 4.1.1', b'tesseract 5.5.0']:
                 with self.subTest(location=location, version_text=version_text):
                     calls, _, requests = self.execute_listener(ROOT / location / 'telegram-listener.py', ocr_version=version_text)
-                    self.assertEqual([call for call in calls if isinstance(call, tuple) and call[0] == 'ocr'], [('ocr', '6'), ('ocr', '3')])
+                    self.assertEqual([call for call in calls if isinstance(call, tuple) and call[0] == 'ocr'], [('ocr', '11'), ('ocr', '6'), ('ocr', '3')])
                     self.assertIn('Jordan\n0:0\nAustralia', requests[0]['text'])
                     self.assertEqual(len(requests), 2)
                     self.assertIn('Jordan 0:0 Australia', requests[0]['text'])

@@ -798,7 +798,10 @@
             $selections = $available ? array_values($raceActivity ? ($row['win_runners'] ?? []) : ($row['runners'] ?? [])) : [];
             $favorite = $raceActivity ? ($row['favorite_runner'] ?? []) : ($row['favorite'] ?? []);
             $favoriteIndex = array_find_key($selections, static fn (array $runner): bool => (string) ($runner['runnerId'] ?? '') === (string) ($favorite['runnerId'] ?? '')) ?? 0;
+            $matchedBook = \App\Services\BetfairMatchedVolume::book($selections);
             $runners = array_map(static fn (array $runner): array => [
+                'matched' => $locked ? null : \App\Services\BetfairMatchedVolume::amount($runner['matched'] ?? null),
+                'matchedShare' => $locked ? null : ($matchedBook['shares'][\App\Services\BetfairMatchedVolume::identity($runner)] ?? null),
                 'id' => $runner['runnerId'] ?? null,
                 'name' => $runner['runner'] ?? '—',
                 'back' => $locked ? 0 : (float) ($runner['currentBackOdds'] ?? $runner['backOdds'] ?? 0),
@@ -816,6 +819,7 @@
                 'status' => strtoupper($row['status']), 'time' => $row['status'] === 'Finished' ? '' : (in_array(strtoupper($row['status']), ['UP', 'PREMATCH', 'UPCOMING'], true) ? \App\Services\MarketActivityTiming::until((int) ($row['timestamp'] ?? 0)) : ($row['minutes'] ?? '')), 'score' => $row['score'] ?? '',
                 'market' => $raceActivity ? 'win_market' : $row['marketType'], 'marketLabel' => $raceActivity ? 'Win Market' : $row['marketName'],
                 'runners' => $runners ?: [['name' => '—', 'back' => 0, 'lay' => 0, 'backSize' => 0, 'laySize' => 0]], 'favIdx' => $favoriteIndex,
+                'matchedTotal' => $locked ? null : $matchedBook['total'],
                 'totalBackSize' => array_sum(array_column($runners, 'backSize')), 'totalLaySize' => array_sum(array_column($runners, 'laySize')),
                 'backPercent' => $indicator['favorite_back_percent'] ?? null, 'layPercent' => $indicator['favorite_lay_percent'] ?? null,
                 'active' => $indicator['active'] ?? false, 'deltaWindows' => $indicator['delta_windows'] ?? [], 'lastMarketUpdate' => $indicator['updated_at'] ?? null, 'freshUntil' => $indicator['fresh_until'] ?? null, 'stale' => $indicator['stale'] ?? true,
@@ -831,7 +835,8 @@
     if (! $checkAuthAndSubscription['display_odds']) {
         $marketActivites = array_map(static function (array $event): array {
             $event['locked'] = true;
-            $event['runners'] = array_map(static fn (array $runner): array => array_replace($runner, ['back' => 0, 'lay' => 0, 'backSize' => 0, 'laySize' => 0]), $event['runners']);
+            $event['runners'] = array_map(static fn (array $runner): array => array_replace($runner, ['back' => 0, 'lay' => 0, 'backSize' => 0, 'laySize' => 0, 'matched' => null, 'matchedShare' => null]), $event['runners']);
+            $event['matchedTotal'] = null;
             $event['totalBackSize'] = 0;
             $event['totalLaySize'] = 0;
             return $event;
@@ -1056,7 +1061,8 @@
                                 @endif
                             </td>
                             <td data-label="{{ __('Competition') }}" class="col-comp [font-size:11.5px] [color:var(--text-muted-soft)] dark:[color:rgb(var(--primary))]"><span class="compact-name" title="{{ $event['comp'] }}">@if (! empty($event['competition_logo']))<img src="{{ $event['competition_logo'] }}" alt="{{ $event['comp'] }}" class="inline-block h-5 w-5 object-contain">@else{{ $event['comp'] }}@endif</span></td>
-                            <td data-label="{{ __('Match') }}" class="col-match font-semibold [color:rgb(var(--text-main))] dark:[color:var(--text-on-primary)] [&_.fav-star]:[color:var(--text-warning)] [&_.fav-star]:[margin-left:4px] [&_.fav-star]:[font-size:12px]"><span class="compact-name" title="{{ $event['match'] }}">{{ $event['match'] }}</span>@if (in_array($event['sport'], ['horseracing', 'greyhounds'], true)) <span class="fav-star [color:var(--text-brand-15-2)] [font-size:15px] cursor-pointer [background:none] border-0 [width:24px] [transition:0.2s] text-center dark:[color:rgb(var(--primary))] dark:[&.active-fav]:[color:rgb(var(--warning))] [&.active-fav]:[color:var(--text-warning-5-2)]">⭐</span>@endif</td>
+                            <td data-label="{{ __('Match') }}" class="col-match font-semibold [color:rgb(var(--text-main))] dark:[color:var(--text-on-primary)] [&_.fav-star]:[color:var(--text-warning)] [&_.fav-star]:[margin-left:4px] [&_.fav-star]:[font-size:12px]"><span class="compact-name" title="{{ $event['match'] }}">{{ $event['match'] }}</span>@if (in_array($event['sport'], ['horseracing', 'greyhounds'], true)) <span class="fav-star [color:var(--text-brand-15-2)] [font-size:15px] cursor-pointer [background:none] border-0 [width:24px] [transition:0.2s] text-center dark:[color:rgb(var(--primary))] dark:[&.active-fav]:[color:rgb(var(--warning))] [&.active-fav]:[color:var(--text-warning-5-2)]">⭐</span>@endif
+                                @if ($eventDisplayOdds)<small class="block text-[10px] font-normal" data-market-matched-row title="{{ __('Exchange currency') }}">{{ __('Matched') }}: {{ ($event['matchedTotal'] ?? null) === null ? '—' : '£'.number_format($event['matchedTotal'], 2) }}</small>@endif</td>
                             <td data-label="{{ __('Market') }}" class="col-market font-semibold [font-size:12px]"><span class="market-tag {{ $marketTag['cls'] }} inline-flex items-center [gap:4px] [padding:3px_10px] [border-radius:20px] [font-size:11px] font-bold whitespace-nowrap [&.mo]:[background:linear-gradient(135deg,_var(--surface-hover),_var(--surface-brand-5-2))] [&.mo]:[color:rgb(var(--primary))] [&.mo]:[border:1px_solid_var(--border-brand-5-2)] dark:[&.mo]:[background:linear-gradient(135deg,_rgb(var(--surface-soft)),_rgb(var(--surface-soft)))] dark:[&.mo]:[color:rgb(var(--primary))] dark:[&.mo]:[border-color:rgb(var(--border))] [&.ou]:[background:linear-gradient(135deg,_var(--surface-neutral-0-5),_var(--surface-warning-0))] [&.ou]:[color:var(--text-warning-30)] [&.ou]:[border:1px_solid_var(--border-warning-5)] dark:[&.ou]:[background:linear-gradient(135deg,_var(--status-warning-surface),_var(--status-warning-surface))] dark:[&.ou]:[color:rgb(var(--warning))] dark:[&.ou]:[border-color:var(--status-warning-border)] [&.btts]:[background:linear-gradient(135deg,_var(--surface-neutral-5),_var(--surface-neutral-5-2))] [&.btts]:[color:var(--text-success)] [&.btts]:[border:1px_solid_var(--border-success-10)] dark:[&.btts]:[background:linear-gradient(135deg,_var(--status-success-surface),_var(--status-success-surface))] dark:[&.btts]:[color:rgb(var(--success))] dark:[&.btts]:[border-color:var(--status-success-border)] [&.cs]:[background:linear-gradient(135deg,_var(--surface-neutral-0-4),_var(--surface-neutral-5-9))] [&.cs]:[color:var(--text-lay)] [&.cs]:[border:1px_solid_var(--border-accent-5)] dark:[&.cs]:[background:linear-gradient(135deg,_var(--status-accent-surface),_var(--status-accent-surface))] dark:[&.cs]:[color:var(--text-accent)] dark:[&.cs]:[border-color:var(--status-accent-border)] [&.fh]:[background:linear-gradient(135deg,_var(--surface-neutral-0-22),_var(--surface-neutral-5-10))] [&.fh]:[color:var(--text-accent-40)] [&.fh]:[border:1px_solid_var(--border-accent-5-2)] dark:[&.fh]:[background:linear-gradient(135deg,_var(--status-accent-surface),_var(--status-accent-surface))] dark:[&.fh]:[color:var(--text-accent)] dark:[&.fh]:[border-color:var(--status-accent-border)] [&.win]:[background:linear-gradient(135deg,_var(--surface-neutral-0),_var(--surface-danger-0-4))] [&.win]:[color:var(--text-danger)] [&.win]:[border:1px_solid_var(--border-danger-5)] dark:[&.win]:[background:linear-gradient(135deg,_var(--status-danger-surface),_var(--status-danger-surface))] dark:[&.win]:[color:rgb(var(--danger))] dark:[&.win]:[border-color:var(--status-danger-border)]" title="{{ $event['marketName'] ?? $event['marketLabel'] ?? $marketTag['label'] }}">{{ $marketTag['label'] }}</span></td>
                             <td data-label="{{ __('Favourite') }}" class="col-fav font-bold [font-size:12.5px] [color:rgb(var(--text-main))] dark:[color:var(--text-on-primary)] [&_.fav-icon]:[color:var(--text-warning)] [&_.fav-icon]:[font-size:11px] [&_.fav-icon]:[margin-right:4px]"><span class="fav-icon">{{ $event['market'] === 'correct_score' ? '⚽' : '⭐' }}</span><span class="compact-name" title="{{ $favorite['name'] }}">{{ $event['market'] === 'correct_score' ? ($event['marketDisplayScore'] ?? $event['score'] ?? '—') : $favorite['name'] }}</span></td>
                             <td data-label="{{ __('Back') }}" class="col-odds"><span class="odds-cell odds-cell-back [background:var(--surface-back)] [color:rgb(var(--text-main))] [border:1px_solid_var(--border-brand-15-3)] dark:[background:var(--button-primary)] dark:[color:rgb(var(--primary))] dark:[border-color:rgb(var(--border))] [text-align:center] [font-weight:800] [font-size:13.5px] [border-radius:4px] [padding:5px_8px]! [min-width:55px] [display:inline-block] [transition:background_0.4s_ease,_color_0.4s_ease] [margin:0_auto] [font-variant-numeric:tabular-nums] max-[768px]:[font-size:12.5px] max-[768px]:[padding:4px_6px]! max-[768px]:[min-width:50px]">
@@ -1737,6 +1743,7 @@
                         const row = rows.get(String(event.id));
                         if (!row || event.locked || event.available === false) continue;
                         if (event.streamRemoved) { row.hidden = true; continue; }
+                        write(row.querySelector('[data-market-matched-row]'), `${globalThis.bfTranslations?.['Matched'] ?? 'Matched'}: ${event.matchedTotal == null ? '—' : '£' + Number(event.matchedTotal).toLocaleString(undefined, {maximumFractionDigits: 2})}`);
                         const favorite = event.runners[event.favIdx];
                         write(row.querySelector('.odds-cell-back'), favorite.back.toFixed(2), true);
                         write(row.querySelector('.size-cell-back'), fmtSize(favorite.backSize), true);
@@ -1767,8 +1774,10 @@
                         return;
                     }
                     const write = (element, text) => { if (element && element.textContent !== String(text)) element.textContent = text; };
+                    write(detailContent.querySelector('[data-market-matched]'), `${globalThis.bfTranslations?.['Matched'] ?? 'Matched'}: ${event.matchedTotal == null ? '—' : '£' + Number(event.matchedTotal).toLocaleString(undefined, {maximumFractionDigits: 2})}`);
                     rows.forEach((row, index) => {
                         const runner = event.runners[index];
+                        write(row.querySelector('[data-runner-matched]'), `${globalThis.bfTranslations?.['Matched'] ?? 'Matched'}: ${runner.matched == null ? '—' : '£' + Number(runner.matched).toLocaleString(undefined, {maximumFractionDigits: 2})}${runner.matchedShare == null ? '' : ` (${Number(runner.matchedShare).toFixed(1)}%)`}`);
                         const name = row.querySelector('.runner-name');
                         if (name.dataset.favorite !== String(index === event.favIdx)) {
                             name.dataset.favorite = String(index === event.favIdx);
@@ -2041,12 +2050,14 @@
                     const stale = ev.stale || !ev.lastMarketUpdate || serverNow() >= ev.freshUntil;
                     const deltaWindows = [60, 300, 900].map(seconds => `${seconds / 60}m: ${!stale && ev.deltaWindows?.[seconds] != null ? (ev.deltaWindows[seconds] > 0 ? '+' : '') + Number(ev.deltaWindows[seconds]).toFixed(1) + ' pp' : '—'}`).join(' · ');
 
+                    const volumeText = (value, share = null) => `${globalThis.bfTranslations?.['Matched'] ?? 'Matched'}: ${value == null ? '—' : '£' + Number(value).toLocaleString(undefined, {maximumFractionDigits: 2})}${share == null ? '' : ` (${Number(share).toFixed(1)}%)`}`;
                     let runnersHtml = '';
                     ev.runners.forEach(function(r, idx) {
                         const isFav = idx === ev.favIdx;
                         runnersHtml += `
                     <div data-runner-id="${escapeHtml(r.id ?? r.name)}" class="runner-row grid [grid-template-columns:1fr_auto_auto] [gap:10px] items-center [padding:10px_12px] bg-[rgb(var(--surface))] [border:1px_solid_var(--border-neutral-5)] [border-radius:10px] [font-size:12.5px] [transition:0.3s] dark:[background:rgb(var(--surface))] dark:[border-color:rgb(var(--border))]">
-                        <div data-favorite="${String(isFav)}" class="runner-name font-bold [color:rgb(var(--text-main))] flex items-center [gap:5px] dark:[color:var(--text-on-primary)] [&_.fav-star]:[color:var(--text-warning)] [&_.fav-star]:[font-size:13px]">${escapeHtml(r.name)}${isFav ? ' <span class="fav-star [color:var(--text-brand-15-2)] [font-size:15px] cursor-pointer [background:none] border-0 [width:24px] [transition:0.2s] text-center dark:[color:rgb(var(--primary))] dark:[&.active-fav]:[color:rgb(var(--warning))] [&.active-fav]:[color:var(--text-warning-5-2)]">⭐</span>' : ''}</div>
+                        <div><div data-favorite="${String(isFav)}" class="runner-name font-bold [color:rgb(var(--text-main))] flex items-center [gap:5px] dark:[color:var(--text-on-primary)] [&_.fav-star]:[color:var(--text-warning)] [&_.fav-star]:[font-size:13px]">${escapeHtml(r.name)}${isFav ? ' <span class="fav-star [color:var(--text-brand-15-2)] [font-size:15px] cursor-pointer [background:none] border-0 [width:24px] [transition:0.2s] text-center dark:[color:rgb(var(--primary))] dark:[&.active-fav]:[color:rgb(var(--warning))] [&.active-fav]:[color:var(--text-warning-5-2)]">⭐</span>' : ''}</div>
+                        <div data-runner-matched title="{{ __('Exchange currency') }}" class="text-xs">${escapeHtml(volumeText(r.matched, r.matchedShare))}</div></div>
                         <div class="runner-back [background:var(--surface-back)] [color:rgb(var(--text-main))] [border:1px_solid_var(--border-brand-15-3)] [border-radius:4px] [padding:5px_10px] font-extrabold text-center [min-width:70px] [font-variant-numeric:tabular-nums]">@if ($checkAuthAndSubscription['display_odds'])<span data-runner-price>${r.back.toFixed(2)}</span>@else @include('lock_icon') @endif<span class="runner-size [font-size:10px] [opacity:0.75] font-semibold block [margin-top:2px]">@if ($checkAuthAndSubscription['display_odds'])${fmtSize(r.backSize)}@else @include('lock_icon') @endif</span></div>
                         <div class="runner-lay [background:var(--surface-lay)] [color:var(--text-danger-70)] [border:1px_solid_var(--border-danger-10-2)] [border-radius:4px] [padding:5px_10px] font-extrabold text-center [min-width:70px] [font-variant-numeric:tabular-nums]">@if ($checkAuthAndSubscription['display_odds'])<span data-runner-price>${r.lay.toFixed(2)}</span>@else @include('lock_icon') @endif<span class="runner-size [font-size:10px] [opacity:0.75] font-semibold block [margin-top:2px]">@if ($checkAuthAndSubscription['display_odds'])${fmtSize(r.laySize)}@else @include('lock_icon') @endif</span></div>
                     </div>
@@ -2055,7 +2066,7 @@
 
                     let scoreHtml = ev.score ? `<span>· <span class="match-score match-score-on-dark" data-score-status="${escapeHtml(ev.status)}">${escapeHtml(ev.score)}</span></span>` : '';
                     let metaHtml =
-                        `${escapeHtml(ev.sportIcon)} ${escapeHtml(ev.comp)} · ${ev.status === 'LIVE' ? (globalThis.bfTranslations?.["● LIVE"] ?? "● LIVE") : ev.status === 'FINISHED' ? 'FT' : (globalThis.bfTranslations?.["▲ UPCOMING"] ?? "▲ UPCOMING")} · ${escapeHtml(ev.time)} ${scoreHtml}`;
+                        `${escapeHtml(ev.sportIcon)} ${escapeHtml(ev.comp)} · <span data-market-matched>${escapeHtml(volumeText(ev.matchedTotal))}</span> · ${ev.status === 'LIVE' ? (globalThis.bfTranslations?.["● LIVE"] ?? "● LIVE") : ev.status === 'FINISHED' ? 'FT' : (globalThis.bfTranslations?.["▲ UPCOMING"] ?? "▲ UPCOMING")} · ${escapeHtml(ev.time)} ${scoreHtml}`;
 
                     const detailHtml = `
                         <div class="detail-header [background:linear-gradient(135deg,_var(--surface-heading),_var(--surface-primary))] text-white [padding:10px_16px] [position:sticky] [top:0] [z-index:10] max-[480px]:[padding:8px_12px]">

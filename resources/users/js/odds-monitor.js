@@ -118,20 +118,24 @@ if (root) {
         view.quote = quote;
         if (focusedTip === view.node) showTooltip(view.node);
     };
+    const matchedAmount = value => value !== null && value !== undefined && Number.isFinite(Number(value)) && Number(value) >= 0 ? '£' + Number(value).toLocaleString(undefined, { maximumFractionDigits: 2 }) : '—';
     const makeRow = match => {
         const node = element('tr'); node.dataset.eventId = match.id;
         const time = element('td', 'time-cell', match.time);
         const matchCell = element('td', 'match-cell');
         const name = element('span', 'match-name', `${match.home} - ${match.away}`); name.title = name.textContent;
-        matchCell.append(name); node.append(time, matchCell);
+        const matched = element('div', 'matched-volume'); matched.title = labels.exchangeCurrency;
+        matchCell.append(name, matched); node.append(time, matchCell);
         const cells = {};
         for (const side of sides(state.market, state.sport)) {
             const td = element('td'); const block = element('div', 'odds-block');
             const betfair = createQuote('betfair'); const pinnacle = createQuote('pinnacle');
+            const volume = element('div', 'matched-volume'); volume.title = labels.exchangeCurrency;
+            td.append(volume);
             block.append(betfair.node, pinnacle.node); td.append(block); node.append(td);
-            cells[side] = { betfair, pinnacle };
+            cells[side] = { betfair, pinnacle, volume };
         }
-        return { node, time, name, cells };
+        return { node, time, name, cells, matched };
     };
     const render = () => {
         if (!payload) return;
@@ -158,7 +162,10 @@ if (root) {
             if (row.time.textContent !== match.time) row.time.textContent = match.time;
             const name = `${match.home} - ${match.away}`;
             if (row.name.textContent !== name) { row.name.textContent = name; row.name.title = name; }
+            row.matched.textContent = `${labels.matched ?? 'Matched'}: ${matchedAmount(match.matched_total)}`;
             for (const side of sides(state.market, state.sport)) {
+                const cell = match.cells[side];
+                row.cells[side].volume.textContent = `${labels.volume ?? 'Vol'}: ${matchedAmount(cell?.matched)}${cell?.matched_share == null ? '' : ` (${Number(cell.matched_share).toFixed(1)}%)`}`;
                 paintQuote(row.cells[side].betfair, match.cells[side]?.betfair);
                 paintQuote(row.cells[side].pinnacle, match.cells[side]?.pinnacle, true);
             }

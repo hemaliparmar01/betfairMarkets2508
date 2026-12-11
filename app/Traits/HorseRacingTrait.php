@@ -5,6 +5,8 @@ namespace App\Traits;
 use App\Models\Favorite;
 use App\Models\HorseRacingMatch;
 use App\Models\PredictionVote;
+use App\Services\BetfairMatchedVolume;
+use App\Services\HorseMatchedVolume;
 use App\Services\MarketActivityLiquidity;
 use App\Services\MatchBackup;
 use Carbon\Carbon;
@@ -111,6 +113,11 @@ trait HorseRacingTrait
             $match['is_favorite'] = isset($favorites[$match['unique_key']]);
             $runners = array_values($match['markets'][$match['id'].'_WIN'] ?? []);
             usort($runners, static fn (array $a, array $b): int => ($a['sortPriority'] ?? 0) <=> ($b['sortPriority'] ?? 0));
+            $matched = HorseMatchedVolume::summaries($runners, $match['_matched_volume_history'][$match['id'].'_WIN'] ?? [], microtime(true), racingFeedHealth('horse_prematch'));
+            foreach ($runners as &$runner) {
+                $runner['matched_volume'] = $matched[BetfairMatchedVolume::identity($runner)];
+            }
+            unset($runner);
             $match['win_runners'] = $runners;
             $match['indicators'] = $match['market_indicators'][$match['id'].'_WIN'] ?? [];
             $match['favorite_runner'] = array_find($runners, static fn (array $runner): bool => (string) $runner['runnerId'] === (string) ($match['indicators']['favorite_id'] ?? ''));

@@ -1,6 +1,7 @@
 @php
     $ka = app()->isLocale('ka');
     $copy = $ka ? [
+        'matched' => 'დადებული თანხა', 'volume' => 'მოცულობა', 'exchangeCurrency' => 'ბირჟის ვალუტა',
         'title' => 'ბეთფეირის კუშები და პინაკლეს ვარდნები',
         'subtitle' => 'ბეთფეირის კოეფიციენტების მონიტორინგი და პინაკლეს ვარდნებთან შედარება',
         'back' => 'უკან', 'theme' => 'მუქი / ნათელი რეჟიმი', 'date' => 'თარიღი:', 'today' => 'დღეს', 'tomorrow' => 'ხვალ',
@@ -12,6 +13,7 @@
         'empty' => 'ამ თარიღისთვის მატჩები არ არის.', 'error' => 'განახლება ვერ მოხერხდა. ხელახლა ვცდილობთ…',
         'access' => 'შესასვლელად საჭიროა აქტიური წვდომა.', 'count' => 'მატჩი', 'lay' => 'LAY',
     ] : [
+        'matched' => 'Matched', 'volume' => 'Vol', 'exchangeCurrency' => 'Exchange currency',
         'title' => 'Betfair Odds & Pinnacle Drops Monitor', 'subtitle' => 'Monitor Betfair odds and compare them with Pinnacle drops',
         'back' => 'Back', 'theme' => 'Dark / light mode', 'date' => 'Date:', 'today' => 'Today', 'tomorrow' => 'Tomorrow',
         'sort' => 'Sort by:', 'league' => 'By League', 'timeSort' => 'By Time', 'markets' => 'Markets:',

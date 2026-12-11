@@ -6,6 +6,7 @@ use App\Http\Controllers\Users\Football\FootballSyncController;
 use App\Models\Favorite;
 use App\Models\FootballMatch;
 use App\Models\PredictionVote;
+use App\Services\BetfairMatchedVolume;
 use App\Services\MarketActivityLiquidity;
 use App\Services\MarketActivityTiming;
 use App\Services\MatchBackup;
@@ -1480,6 +1481,7 @@ trait FootballTrait
                 $marketName = null;
                 $favoritePreviousBackOdds = null;
 
+                $matchedBook = BetfairMatchedVolume::book(array_filter($markets, 'is_array'));
                 foreach ($markets as $market) {
                     if (! is_array($market)) {
                         continue;
@@ -1493,6 +1495,8 @@ trait FootballTrait
                     $runners[] = [
                         'id' => $market['runnerId'] ?? null,
                         'name' => $market['runner'] ?? '',
+                        'matched' => BetfairMatchedVolume::amount($market['matched'] ?? null),
+                        'matchedShare' => $matchedBook['shares'][BetfairMatchedVolume::identity($market)] ?? null,
                         'back' => $backOdds,
                         'backSize' => $backSize,
                         'lay' => $layOdds,
@@ -1560,6 +1564,7 @@ trait FootballTrait
                     'market' => $uiMarket,
                     'marketName' => $marketName ?? $marketType ?? $marketKey,
                     'marketDisplayScore' => $uiMarket === 'correct_score' ? $score : null,
+                    'matchedTotal' => $matchedBook['total'],
                     'runners' => $runners,
                     'favIdx' => $favoriteIndex,
                     'favorite' => $favoriteIndex !== null ? $runners[$favoriteIndex] : null,

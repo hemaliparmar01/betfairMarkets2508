@@ -127,14 +127,18 @@ class MarketActivityStream
                 uasort($runners, static fn (array $a, array $b): int => ($a['sortPriority'] ?? 0) <=> ($b['sortPriority'] ?? 0));
             }
             $indicator = $match['market_indicators'][$key] ?? [];
+            $matched = BetfairMatchedVolume::book($runners);
             $rows[] = [
                 'matchKey' => $matchKey, 'marketKey' => (string) $key, 'removed' => $removed,
                 'runners' => array_values(array_map(static fn (array $runner): array => [
                     'id' => $runner['runnerId'] ?? null, 'name' => $runner['runner'] ?? '',
                     'back' => (float) ($runner['currentBackOdds'] ?? $runner['backOdds'] ?? 0),
                     'lay' => (float) ($runner['layOdds'] ?? 0),
+                    'matched' => BetfairMatchedVolume::amount($runner['matched'] ?? null),
+                    'matchedShare' => $matched['shares'][BetfairMatchedVolume::identity($runner)] ?? null,
                     'backSize' => (float) ($runner['backSize'] ?? 0), 'laySize' => (float) ($runner['laySize'] ?? 0),
                 ], $runners)),
+                'matchedTotal' => $matched['total'],
                 'balance' => $indicator['balance'] ?? 'unknown', 'momentum' => $indicator['momentum'] ?? 'unknown',
                 'deltaValue' => $indicator['delta'] ?? null, 'deltaWindows' => $indicator['delta_windows'] ?? [],
                 'volatility' => $indicator['volatility'] ?? 'unknown', 'lastMarketUpdate' => $indicator['updated_at'] ?? null,

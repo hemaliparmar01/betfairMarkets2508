@@ -4,6 +4,8 @@ namespace App\Http\Controllers\Users\HorseRacing;
 
 use App\Http\Controllers\Controller;
 use App\Models\PredictionVote;
+use App\Services\BetfairMatchedVolume;
+use App\Services\HorseMatchedVolume;
 use App\Services\HorseRacingMarketPressure;
 use App\Services\MatchBackup;
 use App\Traits\HorseRacingTrait;
@@ -65,7 +67,9 @@ class HorseRacingController extends Controller
         $pressureFeed = racingFeedHealth('horse_prematch');
         $pressureNow = microtime(true);
         foreach ($match['markets'] ?? [] as $key => $selections) {
+            $matched = HorseMatchedVolume::summaries($selections, $match['_matched_volume_history'][$key] ?? [], $pressureNow, $pressureFeed);
             foreach ($selections as $selectionKey => $runner) {
+                $match['markets'][$key][$selectionKey]['matched_volume'] = $matched[BetfairMatchedVolume::identity($runner)];
                 $match['markets'][$key][$selectionKey]['estimated_pressure'] = HorseRacingMarketPressure::summary($runner['_estimated_pressure'] ?? [], $match, $pressureNow, $pressureFeed);
             }
         }
@@ -77,9 +81,9 @@ class HorseRacingController extends Controller
         $detail = [
             'feed' => racingFeedHealth('horseracing'),
             'race' => ['version' => (int) ($match['_odds_version'] ?? 0), 'id' => $matchId, 'course' => $match['team1'], 'description' => $match['team2'], 'meeting' => $match['tournament'], 'country' => $match['country'] ?? null, 'start_time' => gmdate('Y-m-d\TH:i:s\Z', $match['timestamp']), 'status' => $match['status'], 'market_status' => $match['market_status'] ?? 'OPEN'],
-            'markets' => $displayOdds ? array_map(static fn (array $selections): array => ['type' => $selections[array_key_first($selections)]['marketType'], 'runners' => array_values(array_map(static fn (array $runner): array => array_intersect_key($runner, array_flip(['marketId', 'handicap', 'runner', 'runnerId', 'number', 'initialBackOdds', 'initialBackOddsTimestamp', 'opening_odds_source', 'backOddsHistory', 'odds_history_incomplete', 'currentBackOdds', 'previousBackOdds', 'previousLayOdds', 'backSize', 'layOdds', 'laySize', 'pressure_type', 'pressure_amount', 'pressure_source', 'estimated_pressure'])), $selections))], array_values($match['markets'])) : [],
+            'markets' => $displayOdds ? array_map(static fn (array $selections): array => ['type' => $selections[array_key_first($selections)]['marketType'], 'runners' => array_values(array_map(static fn (array $runner): array => array_intersect_key($runner, array_flip(['marketId', 'handicap', 'runner', 'runnerId', 'number', 'initialBackOdds', 'initialBackOddsTimestamp', 'opening_odds_source', 'backOddsHistory', 'odds_history_incomplete', 'currentBackOdds', 'previousBackOdds', 'previousLayOdds', 'backSize', 'layOdds', 'laySize', 'pressure_type', 'pressure_amount', 'pressure_source', 'estimated_pressure', 'matched', 'matched_volume'])), $selections))], array_values($match['markets'])) : [],
             'market' => ['title' => $match['team1'].' · '.$match['team2'], 'status' => $match['status'], 'minutes' => $match['minutes'], 'locked' => ! $displayOdds,
-                'runners' => $displayOdds ? array_map(static fn (array $runner): array => array_intersect_key($runner, array_flip(['marketId', 'handicap', 'runner', 'runnerId', 'number', 'initialBackOdds', 'initialBackOddsTimestamp', 'opening_odds_source', 'backOddsHistory', 'odds_history_incomplete', 'currentBackOdds', 'previousBackOdds', 'previousLayOdds', 'backSize', 'layOdds', 'laySize', 'pressure_type', 'pressure_amount', 'pressure_source', 'estimated_pressure'])), $runners) : [],
+                'runners' => $displayOdds ? array_map(static fn (array $runner): array => array_intersect_key($runner, array_flip(['marketId', 'handicap', 'runner', 'runnerId', 'number', 'initialBackOdds', 'initialBackOddsTimestamp', 'opening_odds_source', 'backOddsHistory', 'odds_history_incomplete', 'currentBackOdds', 'previousBackOdds', 'previousLayOdds', 'backSize', 'layOdds', 'laySize', 'pressure_type', 'pressure_amount', 'pressure_source', 'estimated_pressure', 'matched', 'matched_volume'])), $runners) : [],
                 'indicators' => $displayOdds ? ($match['market_indicators'][$matchId.'_WIN'] ?? []) : []],
             'prediction' => ['choices' => array_column($runners, 'runner', 'runnerId'), 'counts' => $counts,
                 'vote' => $customerId === null ? null : (clone $votes)->where('customer_id', $customerId)->value('value'),

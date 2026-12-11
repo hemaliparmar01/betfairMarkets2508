@@ -451,4 +451,30 @@ class OddsMonitorTest extends TestCase
         $this->assertNull($data['matches'][0]['cells']['over']['betfair']);
         $this->assertSame(3.3, $data['matches'][0]['cells']['over']['pinnacle']['current']);
     }
+
+    public function test_matched_volume_is_scoped_to_the_selected_market_and_includes_unpriced_outcomes(): void
+    {
+        $this->travelTo(CarbonImmutable::parse('2026-12-10T12:00:00Z'));
+        $this->fixture('volume', now()->addHour()->timestamp);
+        $runners = [
+            ['marketId' => 'match-book', 'runnerId' => 1, 'marketType' => 'MATCH_ODDS', 'runner' => 'Arsenal', 'backOdds' => 2, 'matched' => 12500],
+            ['marketId' => 'match-book', 'runnerId' => 2, 'marketType' => 'MATCH_ODDS', 'runner' => 'The Draw', 'backOdds' => 3, 'matched' => 10800],
+            ['marketId' => 'match-book', 'runnerId' => 3, 'marketType' => 'MATCH_ODDS', 'runner' => 'Chelsea', 'backOdds' => 0, 'matched' => 24900],
+            ['marketId' => 'total-book', 'runnerId' => 4, 'marketType' => 'OVER_UNDER_25', 'runner' => 'Over 2.5 Goals', 'backOdds' => 1.9, 'matched' => 100],
+            ['marketId' => 'total-book', 'runnerId' => 5, 'marketType' => 'OVER_UNDER_25', 'runner' => 'Under 2.5 Goals', 'backOdds' => 2.1, 'matched' => 300],
+        ];
+        foreach ($runners as $key => $runner) {
+            FootballMarket::create(['selection_key' => 'volume-'.$key, 'football_match_unique_key' => 'fixture-volume', 'market_id' => $runner['marketId'], 'market_type' => $runner['marketType'], 'payload' => $runner]);
+        }
+        $monitor = app(OddsMonitorSnapshot::class);
+        $match = $monitor->snapshot('today', 'match', 'league', 'UTC')['matches'][0];
+        $this->assertEquals(48200, $match['matched_total']);
+        $this->assertEquals(24900, $match['cells']['away']['matched']);
+        $this->assertNull($match['cells']['away']['betfair']);
+        $this->assertEqualsWithDelta(51.65975, $match['cells']['away']['matched_share'], 0.001);
+        $total = $monitor->snapshot('today', '2.5', 'league', 'UTC')['matches'][0];
+        $this->assertEquals(400, $total['matched_total']);
+        $this->assertEquals(25, $total['cells']['over']['matched_share']);
+        $this->assertSame('GBP', $total['matched_currency']);
+    }
 }

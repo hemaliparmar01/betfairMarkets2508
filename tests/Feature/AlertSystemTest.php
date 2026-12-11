@@ -338,7 +338,7 @@ class AlertSystemTest extends TestCase
     #[TestWith(['Auxerre United', 'Ligue 1', 0, false])]
     #[TestWith(['Auxerre', 'Ligue 2', 0, true])]
     #[TestWith(['Auxerre', 'Ligue 1', 7200, true])]
-    public function test_source_without_a_readable_league_rejects_fuzzy_or_ambiguous_fixtures(string $away, string $league, int $offset, bool $secondFixture): void
+    public function test_source_without_a_readable_league_sends_names_without_linking_fuzzy_or_ambiguous_fixtures(string $away, string $league, int $offset, bool $secondFixture): void
     {
         $this->freezeTime();
         $this->fixture(['team1' => 'Monaco', 'team2' => $away, 'tournament' => $league,
@@ -349,8 +349,13 @@ class AlertSystemTest extends TestCase
         }
         $text = "AS Monaco VS Auxerre\nTotal 1. (0.5) Over. 1st half 1.5";
 
-        $this->assertNull(app(AlertService::class)->source($this->source($text)));
-        $this->assertDatabaseCount('alerts', 0);
+        $id = app(AlertService::class)->source($this->source($text));
+        $this->assertNotNull($id);
+        $payload = json_decode(DB::table('alerts')->find($id)->payload, true);
+        $this->assertSame('AS Monaco vs Auxerre', $payload['match']);
+        $this->assertSame('—', $payload['league']);
+        $this->assertTrue($payload['context']['unresolved_fixture']);
+        $this->assertNull($payload['context']['betfair_match_id'] ?? null);
         Http::assertNothingSent();
     }
 
@@ -360,8 +365,12 @@ class AlertSystemTest extends TestCase
 
         $id = app(AlertService::class)->source($this->source("League: Ligue 2\nAS Monaco VS Auxerre\nTotal 1. (0.5) Over. 1st half 1.5"));
 
-        $this->assertNull($id);
-        $this->assertDatabaseCount('alerts', 0);
+        $this->assertNotNull($id);
+        $payload = json_decode(DB::table('alerts')->find($id)->payload, true);
+        $this->assertSame('AS Monaco vs Auxerre', $payload['match']);
+        $this->assertSame('Ligue 2', $payload['league']);
+        $this->assertTrue($payload['context']['unresolved_fixture']);
+        $this->assertNull($payload['context']['betfair_match_id'] ?? null);
         Http::assertNothingSent();
     }
 
@@ -803,8 +812,12 @@ OCR;
 
         $id = app(AlertService::class)->source($this->source("Match: Arsenal (Women) vs Lyon (Women)\nLeague: UEFA Champions League Women\n1st Half Over 0.5"));
 
-        $this->assertNull($id);
-        $this->assertDatabaseCount('alerts', 0);
+        $this->assertNotNull($id);
+        $payload = json_decode(DB::table('alerts')->find($id)->payload, true);
+        $this->assertSame('Arsenal (Women) vs Lyon (Women)', $payload['match']);
+        $this->assertSame('UEFA Champions League Women', $payload['league']);
+        $this->assertTrue($payload['context']['unresolved_fixture']);
+        $this->assertNull($payload['context']['betfair_match_id'] ?? null);
     }
 
     public function test_ltd_parses_image_card_text_and_drops_the_promotional_footer(): void
@@ -3090,5 +3103,84 @@ OCR;
         $this->assertDatabaseHas('alert_deliveries', ['alert_id' => $id, 'customer_id' => $online->id, 'channel' => 'platform']);
         $this->assertDatabaseMissing('alert_deliveries', ['alert_id' => $id, 'customer_id' => $offline->id, 'channel' => 'platform']);
         $this->assertDatabaseHas('alert_deliveries', ['alert_id' => $id, 'customer_id' => $offline->id, 'channel' => 'telegram']);
+    }
+
+    #[TestWith(["Football. UEFA Conference League\n10 Dec 2026 (17:30)\nKairat\nVS\nCS Universitatea\nCraiova\nTotal. Over (0.5). 1st half 1.5\nStatus: Accepted", 'Kairat vs CS Universitatea Craiova'])]
+    #[TestWith(["Football. UEFA Conference League\n10 Dec 2026 (19:45)\nTrabzonspor\nVS\nJablonec\nTotal 1. (0.5) Over. 1st half 1.48\nStatus: Accepted", 'Trabzonspor vs Jablonec'])]
+    #[TestWith(["Match: Kairat VS CS Universitatea Craiova\nFootball. UEFA Conference League\neave vs Craiova\nTotal. Over (0.5). 1st half 1.5", 'Kairat vs CS Universitatea Craiova'])]
+    public function test_source_card_names_stay_complete_without_a_local_fixture(string $text, string $expected): void
+    {
+        config(['services.telegram.allow_unresolved_source' => true]);
+        $id = app(AlertService::class)->source($this->source($text));
+        $payload = json_decode(DB::table('alerts')->find($id)->payload, true);
+        $this->assertSame($expected, $payload['match']);
+        $this->assertNull($payload['context']['betfair_back'] ?? null);
+        $this->assertSame('—', $payload['context']['match_status']);
+    }
+
+    public function test_source_card_resolves_canonical_names_and_uses_fresh_cached_quotes_instead_of_stale_sql(): void
+    {
+        $fixture = $this->fixture(['team1' => 'Kairat', 'team2' => 'CS Universitatea Craiova', 'tournament' => 'UEFA Conference League']);
+        $fixture->update(['betfair_match_id' => '900']);
+        $snapshot = [$fixture->unique_key => ['betfair_match_id' => '900', 'markets' => [
+            'totals' => [['marketId' => 'totals', 'runnerId' => 1, 'marketType' => 'FIRST_HALF_GOALS_05', 'runner' => 'Over 0.5 Goals', 'backOdds' => 1.62, 'backSize' => 100, 'liquidity_updated_at' => microtime(true), 'market_status' => 'OPEN']],
+            'half' => [['marketId' => 'half', 'runnerId' => 2, 'marketType' => 'HALF_TIME', 'runner' => 'The Draw', 'layOdds' => 2.45, 'liquidity_updated_at' => microtime(true), 'market_status' => 'OPEN']],
+        ]]];
+        Redis::shouldReceive('get')->with('Football:matches')->andReturn(json_encode($snapshot));
+        $text = "Football. UEFA Conference League\n10 Dec 2026 (17:30)\nKairat\nVS\nCS Universitatea\nCraiova\nTotal. Over (0.5). 1st half 1.5\nStatus: Accepted\nScore: 0 - 1\nTime: 12'";
+        $customer = $this->customer(['popup_enabled' => false]);
+        Http::fake(['api.telegram.org/*' => Http::response(['ok' => true, 'result' => ['message_id' => 123]])]);
+        $id = app(AlertService::class)->source($this->source($text));
+        $payload = json_decode(DB::table('alerts')->find($id)->payload, true);
+        $this->assertSame('Kairat vs CS Universitatea Craiova', $payload['match']);
+        $this->assertSame('Live', $payload['context']['match_status']);
+        $this->assertSame('0 - 1', $payload['score']);
+        $this->assertEquals(12, $payload['minute']);
+        $this->assertSame(1.62, $payload['context']['betfair_back']);
+        $this->assertSame(2.45, $payload['context']['draw_lay']);
+        app(AlertService::class)->deliver($this->delivery($id, $customer));
+        Http::assertSent(fn ($request): bool => str_contains($request['text'], 'Kairat vs CS Universitatea Craiova')
+            && str_contains($request['text'], 'Betfair Back Odds: 1.62') && str_contains($request['text'], '1st Half Draw Odds: 2.45')
+            && str_contains($request['text'], "Time: 12' min") && str_contains($request['text'], 'Score: 0 - 1')
+            && str_contains($request['text'], 'Kickoff (source time): 10 Dec 2026 (17:30)'));
+    }
+
+    public function test_source_live_badge_does_not_turn_accepted_into_a_match_status_or_bookmaker_odds_into_betfair(): void
+    {
+        config(['services.telegram.allow_unresolved_source' => true]);
+        $id = app(AlertService::class)->source($this->source("Football. UEFA Conference League\n• Live\nKairat VS CS Universitatea Craiova\nTotal. Over (0.5). 1st half 1.5\nStatus: Accepted"));
+        $payload = json_decode(DB::table('alerts')->find($id)->payload, true);
+        $this->assertSame('Live', $payload['context']['match_status']);
+        $this->assertNull($payload['minute']);
+        $this->assertNull($payload['score']);
+        $this->assertNull($payload['context']['betfair_back'] ?? null);
+    }
+
+    public function test_source_clear_image_names_are_sent_without_a_database_fixture_even_when_legacy_placeholder_mode_is_disabled(): void
+    {
+        config(['services.telegram.allow_unresolved_source' => false]);
+        $customer = $this->customer(['popup_enabled' => false]);
+        Http::fake(['api.telegram.org/*' => Http::response(['ok' => true, 'result' => ['message_id' => 125]])]);
+        $id = app(AlertService::class)->source($this->source("Football. UEFA Conference League\nKairat\nVS\nCS Universitatea\nCraiova\nTotal. Over (0.5). 1st half 1.5"));
+        $this->assertNotNull($id);
+        $payload = json_decode(DB::table('alerts')->find($id)->payload, true);
+        $this->assertSame('Kairat vs CS Universitatea Craiova', $payload['match']);
+        $this->assertSame('UEFA Conference League', $payload['league']);
+        $this->assertTrue($payload['context']['unresolved_fixture']);
+        $this->assertNull($payload['context']['betfair_back'] ?? null);
+        $this->assertDatabaseCount('football_matches', 0);
+        app(AlertService::class)->deliver($this->delivery($id, $customer));
+        Http::assertSent(fn ($request): bool => str_contains($request['text'], 'Kairat vs CS Universitatea Craiova')
+            && str_contains($request['text'], 'League: UEFA Conference League') && str_contains($request['text'], 'Betfair Back Odds: —'));
+    }
+
+    public function test_source_matching_database_enriches_image_names_without_replacing_them_with_short_aliases(): void
+    {
+        $this->fixture(['team1' => 'Kairat', 'team2' => 'Craiova', 'tournament' => 'UEFA Conference League']);
+        $id = app(AlertService::class)->source($this->source("Football. UEFA Conference League\nKairat VS CS Universitatea Craiova\nTotal. Over (0.5). 1st half 1.5"));
+        $this->assertNotNull($id);
+        $payload = json_decode(DB::table('alerts')->find($id)->payload, true);
+        $this->assertSame('Kairat vs CS Universitatea Craiova', $payload['match']);
+        $this->assertSame('UEFA Conference League', $payload['league']);
     }
 }

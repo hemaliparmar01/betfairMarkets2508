@@ -2477,5 +2477,18 @@
     ":count contact messages deleted.": ":count contact messages deleted.",
     "Some selected customers are no longer available. Refresh and try again.": "Some selected customers are no longer available. Refresh and try again.",
     "Cancel recurring subscriptions before deleting these customers.": "Cancel recurring subscriptions before deleting these customers.",
-    "The spam count changed. Refresh and confirm again.": "The spam count changed. Refresh and confirm again."
+    "The spam count changed. Refresh and confirm again.": "The spam count changed. Refresh and confirm again.",
+    "Matched": "Matched",
+    "Exchange currency": "Exchange currency",
+    "Provider volume unavailable": "Provider volume unavailable",
+    "5m history pending": "5m history pending",
+    "Volume delayed": "Volume delayed",
+    "Back pressure": "Back pressure",
+    "Lay pressure": "Lay pressure",
+    "Matched volume trend": "Matched volume trend",
+    "Observed odds and volume signal; not trade direction or a prediction": "Observed odds and volume signal; not trade direction or a prediction",
+    "Matched volume comes from the provider. A 5-minute signal needs a full history window and is not a prediction.": "Matched volume comes from the provider. A 5-minute signal needs a full history window and is not a prediction.",
+    "Sizes are available offers, not matched trades.": "Sizes are available offers, not matched trades.",
+    "Volume updates about once a minute": "Volume updates about once a minute",
+    "Market inflow, last 5m": "Market inflow, last 5m"
 }
