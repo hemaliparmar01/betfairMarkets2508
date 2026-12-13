@@ -3,6 +3,8 @@
 use App\Http\Controllers\Admin\Auth\LoginController;
 use App\Http\Controllers\Admin\ContactMessages\ContactMessagesController;
 use App\Http\Controllers\Admin\Dashboard\DashboardController;
+use App\Http\Controllers\Admin\MatchScenarioLessonController;
+use App\Http\Controllers\Admin\MatchScenarioSettingsController;
 use App\Http\Controllers\Admin\Subscriptions\SubscriptionsController;
 use App\Http\Controllers\Admin\Users\UsersController;
 use App\Http\Middleware\Admin\AuthMiddleware;
@@ -15,6 +17,9 @@ Route::prefix('admin')->name('admin.')->group(function (): void {
 
     Route::middleware(AuthMiddleware::class)->group(function (): void {
         Route::redirect('/', '/admin/dashboard');
+        Route::get('scenario-lessons', [MatchScenarioLessonController::class, 'index'])->name('scenarios.lessons');
+        Route::get('scenario-settings', [MatchScenarioSettingsController::class, 'edit'])->name('scenarios.edit');
+        Route::put('scenario-settings', [MatchScenarioSettingsController::class, 'update'])->middleware('throttle:10,1')->name('scenarios.update');
         Route::get('dashboard', [DashboardController::class, 'index'])->name('dashboard');
         Route::post('dashboard/branding', [DashboardController::class, 'update'])->name('branding.update');
         Route::get('users', [UsersController::class, 'index'])->name('users');

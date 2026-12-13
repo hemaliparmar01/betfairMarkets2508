@@ -151,8 +151,9 @@ class BetfairOddsInbox
     }
 
     /** @return list<array<string, mixed>> */
-    public function nextBatch(string $sport, int $limit = 25, bool $distinctSequences = false, bool $includePartialEvents = false): array
+    public function nextBatch(string $sport, int $limit = 25, bool $distinctSequences = false, bool $includePartialEvents = false, int $maxPayloadBytes = 8388608): array
     {
+        $maxPayloadBytes = max(1, min(8388608, $maxPayloadBytes));
         $records = [];
         $bytes = 0;
         $examined = 0;
@@ -189,9 +190,13 @@ class BetfairOddsInbox
                 if ($records !== [] && ((! $includePartialEvents && ! $record['advance_cursor']) || in_array($record['id'], array_column($records, 'id'), true))) {
                     break;
                 }
+                $eventBytes = strlen(json_encode($record['event'], JSON_THROW_ON_ERROR));
+                if ($records !== [] && $bytes + $eventBytes > $maxPayloadBytes) {
+                    break;
+                }
                 $records[] = $record;
-                $bytes += strlen(json_encode($record['event'], JSON_THROW_ON_ERROR));
-                if ((! $includePartialEvents && ! $record['advance_cursor']) || count($records) >= max(1, min(100, $limit)) || $bytes >= 8388608) {
+                $bytes += $eventBytes;
+                if ((! $includePartialEvents && ! $record['advance_cursor']) || count($records) >= max(1, min(100, $limit)) || $bytes >= $maxPayloadBytes) {
                     break;
                 }
             }

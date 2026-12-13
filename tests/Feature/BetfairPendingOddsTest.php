@@ -24,6 +24,90 @@ class BetfairPendingOddsTest extends TestCase
 {
     use RefreshDatabase;
 
+    public function test_football_drains_bounded_batches_and_acknowledges_every_event_without_dropping_quotes(): void
+    {
+        config(['betfair_retention.enabled' => false]);
+        $inbox = app(BetfairOddsInbox::class);
+        foreach (range(1, 23) as $id) {
+            $inbox->append('football', 'prematch', (string) $id, $this->event(), $id, microtime(true));
+        }
+        $seen = [];
+        $sizes = [];
+        $listener = $this->mock(ListenBetfairOdds::class);
+        $listener->shouldReceive('processingPhases')->andReturn([]);
+        $listener->shouldReceive('processQueuedChanges')->times(3)->andReturnUsing(function (string $feed, array $events) use (&$seen, &$sizes): array {
+            $this->assertSame('prematch', $feed);
+            $sizes[] = count($events);
+            array_push($seen, ...array_map('strval', array_keys($events)));
+
+            return [];
+        });
+
+        foreach (range(1, 3) as $_) {
+            (new DrainBetfairOdds('football'))->handle(app(BetfairPendingOdds::class), $listener);
+        }
+
+        $this->assertSame([10, 10, 3], $sizes);
+        $this->assertSame(array_map('strval', range(1, 23)), $seen);
+        $this->assertFalse($inbox->hasPending('football'));
+        $this->assertSame('caught_up', Cache::store('redis')->get('Betfair:drain-state:football')['stage']);
+    }
+
+    public function test_legacy_handoff_does_not_starve_current_inbox_quotes_while_more_legacy_events_remain(): void
+    {
+        config(['betfair_retention.enabled' => false]);
+        $pending = app(BetfairPendingOdds::class);
+        foreach (range(1, 15) as $id) {
+            $pending->put('football', 'prematch', 'legacy-'.$id, $this->event(), $id, microtime(true));
+        }
+        app(BetfairOddsInbox::class)->append('football', 'prematch', 'current', $this->event(2.5), 20, microtime(true));
+        $listener = $this->mock(ListenBetfairOdds::class);
+        $listener->shouldReceive('processingPhases')->andReturn([]);
+        $listener->shouldReceive('processQueuedChanges')->once()->withArgs(function (string $feed, array $events): bool {
+            $this->assertSame('prematch', $feed);
+            $this->assertCount(10, $events);
+            $this->assertSame(2.5, $events['current']['markets'][0]['backOdds']);
+
+            return true;
+        })->andReturn([]);
+
+        (new DrainBetfairOdds('football'))->handle($pending, $listener);
+
+        $this->assertTrue($pending->hasLegacy('football'));
+        $this->assertTrue(app(BetfairOddsInbox::class)->hasPending('football'));
+        $this->assertSame('continuing', Cache::store('redis')->get('Betfair:drain-state:football')['stage']);
+    }
+
+    public function test_cache_contention_reports_the_release_reason_without_acknowledging_pending_quotes(): void
+    {
+        app(BetfairOddsInbox::class)->append('football', 'prematch', 'current', $this->event(), 20, microtime(true));
+        $listener = $this->mock(ListenBetfairOdds::class);
+        $listener->shouldReceive('processQueuedChanges')->once()->andReturn(['current' => $this->event()]);
+
+        (new DrainBetfairOdds('football'))->handle(app(BetfairPendingOdds::class), $listener);
+
+        $this->assertTrue(app(BetfairOddsInbox::class)->hasPending('football'));
+        $this->assertSame('cache_busy', Cache::store('redis')->get('Betfair:drain-state:football')['stage']);
+    }
+
+    public function test_processor_lock_contention_is_reported_and_keeps_the_delivery_for_retry(): void
+    {
+        app(BetfairOddsInbox::class)->append('football', 'prematch', 'current', $this->event(), 20, microtime(true));
+        $lock = Cache::store('redis')->lock('Betfair:processor:football', 75);
+        $this->assertTrue($lock->get());
+        $listener = $this->mock(ListenBetfairOdds::class);
+        $listener->shouldNotReceive('processQueuedChanges');
+
+        try {
+            (new DrainBetfairOdds('football'))->handle(app(BetfairPendingOdds::class), $listener);
+
+            $this->assertTrue(app(BetfairOddsInbox::class)->hasPending('football'));
+            $this->assertSame('processor_lock_busy', Cache::store('redis')->get('Betfair:drain-state:football')['stage']);
+        } finally {
+            $lock->release();
+        }
+    }
+
     protected function beforeRefreshingDatabase(): void
     {
         $this->assertTrue(app()->environment('testing'));

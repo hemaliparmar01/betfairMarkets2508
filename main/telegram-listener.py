@@ -33,7 +33,7 @@ client = TelegramClient(str(session), int(os.environ['TELEGRAM_API_ID']),
 
 
 def tsv_team_header(payload):
-    """Recover the two name columns around VS without reading captions or footer text."""
+    """Recover name columns around VS or a live score, including wrapped and numbered names."""
     import csv
     import io
     words = []
@@ -48,9 +48,29 @@ def tsv_team_header(payload):
             continue
         if len(words) >= 4096:
             break
+    anchors = [word for word in words
+               if re.fullmatch(r'(?:vs\.?|[0-9]{1,2}[:–-][0-9]{1,2})', word['text'], re.I)]
+    for separator in words:
+        if separator['text'] not in {':', '-', '–'}:
+            continue
+        same_line = [word for word in words
+                     if abs(word['y'] + word['h'] / 2 - separator['y'] - separator['h'] / 2) <= max(5, separator['h'])]
+        left = max((word for word in same_line if word['x'] + word['w'] <= separator['x']),
+                   key=lambda word: word['x'] + word['w'], default=None)
+        right = min((word for word in same_line if word['x'] >= separator['x'] + separator['w']),
+                    key=lambda word: word['x'], default=None)
+        if left is None or right is None or not all(re.fullmatch(r'[0-9]{1,2}', word['text']) for word in (left, right)):
+            continue
+        if separator['x'] - left['x'] - left['w'] > max(12, left['h']) or right['x'] - separator['x'] - separator['w'] > max(12, right['h']):
+            continue
+        anchors.append({'text': left['text'] + ':' + right['text'], 'x': left['x'],
+                        'y': min(left['y'], right['y']), 'w': right['x'] + right['w'] - left['x'],
+                        'h': max(left['h'], right['h'])})
+    market_top = min((word['y'] for word in words
+                      if re.match(r'^(Total|Registration|Download)\b', word['text'], re.I)), default=float('inf'))
     pairs = []
-    for vs in words:
-        if not re.fullmatch(r'vs\.?', vs['text'], re.I):
+    for vs in anchors:
+        if vs['y'] >= market_top:
             continue
         center = vs['y'] + vs['h'] / 2
         height = max(vs['h'], 8)
@@ -68,10 +88,10 @@ def tsv_team_header(payload):
                     continue
                 if side == 'away' and word['x'] <= vs['x'] + vs['w']:
                     continue
-                text = word['text'].strip('.,|()[]{}')
-                if not re.fullmatch(r"[^\W\d_][\w.'’/-]*", text, re.UNICODE):
+                text = word['text'].strip(',|()[]{}')
+                if not re.fullmatch(r"(?:[^\W\d_][\w.'’/-]*|[0-9]{1,4}\.?)", text, re.UNICODE):
                     continue
-                if len(text) <= 2 and text.upper() not in {'CS', 'FC', 'AC', 'AS', 'SC', 'CF', 'US', 'IF'}:
+                if len(text) <= 2 and not re.fullmatch(r'[0-9]{1,2}\.?', text) and text.upper() not in {'CS', 'FC', 'AC', 'AS', 'SC', 'CF', 'US', 'IF'}:
                     continue
                 candidates.append({**word, 'text': text})
             lines = []
@@ -83,7 +103,7 @@ def tsv_team_header(payload):
                     lines.append(line)
                 line['words'].append(word)
             name = ' '.join(word['text'] for line in lines for word in sorted(line['words'], key=lambda item: item['x']))
-            if len(name) < 3 or len(name) > 120 or re.search(r'\b(Football|League|Accepted|Leave|Reply|Registration|Download)\b', name, re.I):
+            if len(name) < 3 or len(name) > 120 or not any(character.isalpha() for character in name) or re.search(r'\b(Football|League|Accepted|Leave|Reply|Registration|Download)\b', name, re.I):
                 break
             names.append(name)
         if len(names) == 2:

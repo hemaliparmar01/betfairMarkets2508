@@ -6,12 +6,19 @@ use Amp\Websocket\Client\WebsocketConnection;
 use App\Console\Commands\ListenBetfairOdds;
 use App\Console\Commands\ListenSportsApiPro;
 use App\Http\Controllers\Users\Football\FootballSyncController;
+use App\Jobs\DrainBetfairOdds;
+use App\Services\BetfairOddsInbox;
+use App\Services\BetfairOrderBook;
+use App\Services\BetfairPendingOdds;
+use App\Services\CustomerAuthService;
 use App\Services\FootballMatchCache;
+use Database\Factories\CustomerFactory;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Redis;
 use PHPUnit\Framework\Attributes\TestWith;
@@ -50,6 +57,69 @@ class FootballMatchCacheTest extends TestCase
             'tournament' => 'Serie A', 'tournament_country' => 'Italy',
             'result_status' => 'Prematch', 'minutes_status' => 'Prematch',
             'home_score' => 0, 'away_score' => 0, 'markets' => []];
+    }
+
+    public function test_identity_scan_preserves_membership_without_returning_market_books_or_expired_entries(): void
+    {
+        $cache = $this->migrate();
+        $fixtures = [];
+        foreach (range(1, 60) as $id) {
+            $fixtures['match-'.$id] = $this->fixture($id) + ['betfair_match_id' => (string) $id];
+        }
+        $cache->store($fixtures, 30, false);
+        $expired = $cache->metadataForKeys(['match-1'])['match-1'];
+        $expired['_expires_at'] = time() - 1;
+        Redis::hset('Football:matches:catalog', 'match-1', json_encode($expired));
+
+        $identities = iterator_to_array($cache->identities());
+
+        $this->assertCount(61, $identities);
+        $this->assertArrayNotHasKey('match-1', $identities);
+        $this->assertSame(['unique_key' => 'match-60', 'timestamp' => $fixtures['match-60']['timestamp'], 'result_status' => 'Prematch', 'betfair_match_id' => '60'], $identities['match-60']);
+    }
+
+    public function test_receiver_inbox_worker_and_page_recover_across_disconnect_without_reusing_old_session_quotes(): void
+    {
+        $this->withoutMiddleware(CustomerAuthService::class);
+        $this->withoutVite();
+        $this->actingAs(CustomerFactory::new()->create(['trial_ends_at' => now()->addDay()]), 'customers');
+        $root = '/private/tmp/bfmarkets-sports-tests-recovery-'.bin2hex(random_bytes(8));
+        config(['services.betfair_inbox_path' => $root, 'betfair_retention.enabled' => false]);
+        $cache = $this->migrate();
+        $cache->store(['match-1' => array_replace($this->fixture(1), ['timestamp' => time() + 1200, 'betfair_match_id' => '456'])], 30, false);
+        $listener = app(ListenBetfairOdds::class);
+        $receive = function (float $session, float $odds) use ($listener): void {
+            Cache::store('redis')->put('Betfair:racing:connection', ['state' => 'connected', 'at' => time(), 'session' => $session]);
+            Cache::store('redis')->put('Betfair:racing:feed:prematch', ['state' => 'live', 'at' => time()]);
+            $changed = ['456' => BetfairOrderBook::fromArray(['sport' => 'soccer', 'markets' => [
+                ['marketId' => 'win', 'marketType' => 'MATCH_ODDS', 'runnerId' => 'home', 'runner' => 'Home 1', 'backOdds' => $odds, 'layOdds' => $odds + .02, 'backSize' => 100, 'laySize' => 600, 'matched' => 500],
+                ['marketId' => 'win', 'marketType' => 'MATCH_ODDS', 'runnerId' => 'away', 'runner' => 'Away 1', 'backOdds' => 3.0, 'layOdds' => 3.1, 'backSize' => 100, 'laySize' => 600, 'matched' => 500],
+            ]])];
+            $pending = ['prematch' => []];
+            (new \ReflectionMethod($listener, 'bufferChangedEvents'))->invokeArgs($listener, [&$changed, &$pending, 'prematch', $session]);
+            (new \ReflectionMethod($listener, 'persistPendingChanges'))->invokeArgs($listener, [&$pending]);
+            (new DrainBetfairOdds('football'))->handle(app(BetfairPendingOdds::class), $listener);
+            $this->assertFalse(app(BetfairOddsInbox::class)->hasPending('football'));
+        };
+        $url = route('football.market-activity', ['_market_rows' => 1], false);
+        try {
+            $receive((float) time() - 10, 1.8);
+            $first = $this->getJson($url)->assertJsonCount(1, 'data')->assertJsonPath('data.0.stale', false);
+            $this->assertSame(1.8, $first->json('data.0.runners.0.back'));
+
+            Cache::store('redis')->put('Betfair:racing:connection', ['state' => 'connected', 'at' => time() - 100, 'session' => time() - 10]);
+            $this->getJson($url)->assertJsonPath('feed.state', 'disconnected')->assertJsonPath('data', [])->assertSee('data-market-waiting-fixtures');
+
+            $receive((float) time() - 5, 1.7);
+            $recovered = $this->getJson($url)->assertJsonPath('feed.state', 'live')->assertJsonCount(1, 'data')->assertJsonPath('data.0.stale', false);
+            $this->assertSame(1.7, $recovered->json('data.0.runners.0.back'));
+            $stored = $cache->read(matchKeys: ['match-1']);
+            $runner = array_values($stored['match-1']['markets']['win_MATCH_ODDS'])[0];
+            $this->assertSame(1.8, $runner['initialBackOdds']);
+        } finally {
+            File::deleteDirectory($root);
+            File::deleteDirectory($root.'-expired');
+        }
     }
 
     public function test_odds_batches_read_one_unsorted_catalog_without_skipping_any_matches(): void
@@ -242,6 +312,109 @@ class FootballMatchCacheTest extends TestCase
         $updated = getInRedis('Football:matches', readOnly: true, matchIds: [123])['match-123'];
         $this->assertSame('Venue', $updated['prematch_statistics']['overview']['venue']);
         $this->assertSame(5, $updated['prematch_statistics']['pregame-form']['rating']);
+    }
+
+    public function test_odds_write_reuses_the_read_snapshot_and_updates_index_metadata(): void
+    {
+        $cache = $this->migrate();
+        $before = $cache->read(matchKeys: ['match-123']);
+        $incoming = $before;
+        $incoming['match-123']['home_score'] = 2;
+
+        $cache->store($incoming, 10, false, $before);
+
+        $this->assertSame(1, $cache->writeMetrics()['snapshot_reuses']);
+        $this->assertSame(0, $cache->writeMetrics()['record_reads']);
+        $this->assertSame(0, $cache->writeMetrics()['conflicts']);
+        $this->assertSame(2, $cache->read(matchKeys: ['match-123'])['match-123']['home_score']);
+        $this->assertSame(2, $cache->metadataForKeys(['match-123'])['match-123']['home_score']);
+    }
+
+    public function test_snapshot_write_retries_and_keeps_a_concurrent_writers_fields(): void
+    {
+        $cache = $this->migrate();
+        $before = $cache->read(matchKeys: ['match-123']);
+        $incoming = $before;
+        $incoming['match-123']['prematch_statistics']['overview'] = ['venue' => 'Venue'];
+        $concurrent = $before['match-123'];
+        $concurrent['prematch_statistics']['pregame-form'] = ['rating' => 5];
+        Redis::setex($cache->recordKey('match-123'), 600, json_encode($concurrent));
+
+        $cache->store($incoming, 10, false, $before);
+
+        $this->assertSame(1, $cache->writeMetrics()['snapshot_reuses']);
+        $this->assertSame(1, $cache->writeMetrics()['record_reads']);
+        $this->assertSame(1, $cache->writeMetrics()['conflicts']);
+        $updated = $cache->read(matchKeys: ['match-123'])['match-123'];
+        $this->assertSame('Venue', $updated['prematch_statistics']['overview']['venue']);
+        $this->assertSame(5, $updated['prematch_statistics']['pregame-form']['rating']);
+    }
+
+    public function test_releasing_the_read_snapshot_requires_a_fresh_read_before_writing(): void
+    {
+        $cache = $this->migrate();
+        $before = $cache->read(matchKeys: ['match-123']);
+        $incoming = $before;
+        $incoming['match-123']['home_score'] = 2;
+        $cache->releaseReadSnapshot();
+
+        $cache->store($incoming, 10, false, $before);
+
+        $this->assertSame(0, $cache->writeMetrics()['snapshot_reuses']);
+        $this->assertSame(1, $cache->writeMetrics()['record_reads']);
+        $this->assertSame(2, $cache->read(matchKeys: ['match-123'])['match-123']['home_score']);
+    }
+
+    public function test_full_catalog_reads_do_not_retain_raw_copies_for_every_match(): void
+    {
+        $cache = $this->migrate();
+        $before = $cache->read();
+        $incoming = ['match-123' => array_replace($before['match-123'], ['home_score' => 2])];
+
+        $cache->store($incoming, 10, false, $before);
+
+        $this->assertSame(0, $cache->writeMetrics()['snapshot_reuses']);
+        $this->assertSame(1, $cache->writeMetrics()['record_reads']);
+        $this->assertSame(2, $cache->read(matchKeys: ['match-123'])['match-123']['home_score']);
+    }
+
+    public function test_large_targeted_reads_use_the_existing_write_path_without_retaining_large_raw_copies(): void
+    {
+        $cache = $this->migrate();
+        $match = $this->fixture(123) + ['padding' => str_repeat('x', 8388608)];
+        $cache->store(['match-123' => $match], 10, false);
+        $before = $cache->read(matchKeys: ['match-123']);
+        $incoming = $before;
+        $incoming['match-123']['home_score'] = 2;
+
+        $cache->store($incoming, 10, false, $before);
+
+        $this->assertSame(0, $cache->writeMetrics()['snapshot_reuses']);
+        $this->assertSame(1, $cache->writeMetrics()['record_reads']);
+        $updated = $cache->read(matchKeys: ['match-123'])['match-123'];
+        $this->assertSame($match['padding'], $updated['padding']);
+        $this->assertSame(2, $updated['home_score']);
+    }
+
+    public function test_fiber_read_snapshots_survive_an_unrelated_main_context_read(): void
+    {
+        $cache = $this->migrate();
+        $fiber = new \Fiber(function () use ($cache): void {
+            $before = $cache->read(matchKeys: ['match-123']);
+            \Fiber::suspend();
+            $incoming = $before;
+            $incoming['match-123']['home_score'] = 2;
+            $cache->store($incoming, 10, false, $before);
+            $this->assertSame(1, $cache->writeMetrics()['snapshot_reuses']);
+            $this->assertSame(0, $cache->writeMetrics()['record_reads']);
+            $cache->releaseReadSnapshot();
+        });
+        $fiber->start();
+        $cache->read(matchKeys: ['match-124']);
+        $fiber->resume();
+
+        $this->assertTrue($fiber->isTerminated());
+        $this->assertSame(2, $cache->read(matchKeys: ['match-123'])['match-123']['home_score']);
     }
 
     public function test_cleanup_removes_tombstoned_records_without_removing_other_matches(): void

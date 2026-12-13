@@ -2,11 +2,13 @@
 
 namespace Tests\Feature;
 
+use App\Console\Commands\ListenBetfairOdds;
 use App\Events\MarketActivityUpdated;
 use App\Http\Controllers\Users\Football\FootballController;
 use App\Http\Controllers\Users\Football\FootballSyncController;
 use App\Jobs\ProcessAlert;
 use App\Services\AlertService;
+use App\Services\BetfairOrderBook;
 use App\Services\CustomerAuthService;
 use App\Services\FootballMatchCache;
 use App\Services\MarketActivityLiquidity;
@@ -17,6 +19,7 @@ use Illuminate\Filesystem\Filesystem;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Redis;
 use Illuminate\View\FileViewFinder;
@@ -27,6 +30,22 @@ use Tests\TestCase;
 class MarketActivityStreamTest extends TestCase
 {
     use RefreshDatabase;
+
+    #[TestWith(['greyhounds', 'Greyhounds', 'greyhounds_matches', 'removed'])]
+    #[TestWith(['horse_prematch', 'HorseRacing', 'horse_racing_matches', 'snapshot_missing'])]
+    public function test_legacy_racing_membership_reads_only_database_identities_without_loading_the_whole_cache(string $feed, string $prefix, string $table, string $marker): void
+    {
+        config(['services.'.strtolower($prefix).'_match_cache' => false]);
+        Redis::shouldReceive('get')->with($prefix.':matches')->never();
+        foreach (['present' => 'Prematch', 'missing' => 'Prematch', 'finished' => 'Finished'] as $id => $status) {
+            DB::table($table)->insert(['unique_key' => $prefix.'|'.$id, 'betfair_match_id' => $id,
+                'team1' => 'Race', 'team2' => '', 'result_status' => $status, 'payload' => '{}']);
+        }
+
+        $missing = (new \ReflectionMethod(ListenBetfairOdds::class, 'missingSnapshotEvents'))->invoke(app(ListenBetfairOdds::class), $feed, ['present' => BetfairOrderBook::fromArray([])]);
+
+        $this->assertSame(['missing' => [$marker => true]], $missing);
+    }
 
     public function test_current_legacy_liquidity_index_needs_no_full_snapshot_read_or_repair(): void
     {
@@ -56,13 +75,56 @@ class MarketActivityStreamTest extends TestCase
         Redis::shouldReceive('get')->andReturn(null);
         Cache::store('redis')->put('Betfair:racing:connection', ['state' => 'connected', 'at' => time(), 'session' => 10]);
         Cache::store('redis')->put('Betfair:racing:feed:prematch', ['state' => 'stale', 'at' => time()]);
+        Cache::store('redis')->put('Betfair:processing:football', ['received_at' => 1, 'completed_at' => 2, 'queue_delay_ms' => 300000, 'private_payload' => 'must-not-leak']);
         $this->partialMock(FootballController::class, function ($mock): void {
             $mock->shouldReceive('getMarketActivites')->andReturn([]);
             $mock->shouldReceive('getAllMarkets')->andReturn(['options' => []]);
         });
 
         $this->getJson(route('football.market-activity', ['_market_rows' => $compact ? 1 : 0], false))
-            ->assertOk()->assertJsonPath('data', [])->assertJsonPath('feed.state', 'stale')->assertJsonPath('feed.session', 10);
+            ->assertOk()->assertJsonPath('data', [])->assertJsonPath('feed.state', 'stale')->assertJsonPath('feed.session', 10)
+            ->assertJsonPath('processing.queue_delay_ms', 300000)->assertJsonMissingPath('processing.private_payload')->assertSee('data-market-processing');
+    }
+
+    #[TestWith([false])]
+    #[TestWith([true])]
+    public function test_http_refresh_keeps_fixture_identities_during_an_outage_and_recovers_only_real_current_quotes(bool $compact): void
+    {
+        $this->withoutMiddleware(CustomerAuthService::class);
+        $this->withoutVite();
+        $this->actingAs(CustomerFactory::new()->create(['trial_ends_at' => now()->addDay()]), 'customers');
+        config(['cache.stores.redis.driver' => 'array', 'services.football_fixture_index' => false, 'services.football_match_cache' => false]);
+        Cache::purge('redis');
+        $matches = ['match-a' => $this->match() + ['team1' => 'Home </script><script>alert(1)</script>', 'team2' => 'Away', 'tournament' => 'Regional Cup', 'data_sync_complete' => true]];
+        foreach ($matches['match-a']['markets']['123_WIN'] as &$runner) {
+            $runner['liquidity_updated_at'] = microtime(true) - 90;
+        }
+        unset($runner);
+        Redis::shouldReceive('get')->andReturnUsing(static function (string $key) use (&$matches): ?string {
+            return $key === 'Football:matches' ? json_encode($matches) : null;
+        });
+        $this->partialMock(FootballController::class, function ($mock): void {
+            $mock->shouldReceive('getAllMarkets')->andReturn(['options' => []]);
+        });
+        $url = route('football.market-activity', ['_market_rows' => $compact ? 1 : 0], false);
+
+        $response = $this->getJson($url)->assertJsonPath('data', [])->assertJsonPath('has_more', false);
+
+        $document = new \DOMDocument;
+        $document->loadHTML($response->json('html'), LIBXML_NOERROR | LIBXML_NOWARNING);
+        $xpath = new \DOMXPath($document);
+        $fixtures = json_decode($xpath->query('//script[@data-market-waiting-fixtures]')->item(0)->textContent, true, flags: JSON_THROW_ON_ERROR);
+        $this->assertCount(1, $fixtures);
+        $this->assertSame('Home </script><script>alert(1)</script> — Away', $fixtures[0]['name']);
+        $this->assertArrayNotHasKey('markets', $fixtures[0]);
+        $this->assertStringNotContainsString('</script><script>alert(1)</script>', $response->json('html'));
+
+        foreach ($matches['match-a']['markets']['123_WIN'] as &$runner) {
+            $runner['liquidity_updated_at'] = microtime(true);
+        }
+        unset($runner);
+
+        $this->getJson($url)->assertJsonCount(1, 'data')->assertJsonPath('data.0.stale', false);
     }
 
     public static function sports(): array
@@ -524,6 +586,8 @@ class MarketActivityStreamTest extends TestCase
     public function test_liquidity_filter_runs_before_market_row_pagination_in_every_sport(string $prefix): void
     {
         $sport = MarketActivityStream::SPORTS[$prefix];
+        config(['cache.stores.redis.driver' => 'array']);
+        Cache::purge('redis');
         config(['services.football_fixture_index' => false, 'services.'.$sport.'_match_cache' => false]);
         $base = $this->match() + ['team1' => 'Home', 'team2' => 'Away', 'tournament' => 'Test Cup', 'data_sync_complete' => true];
         $matches = [];

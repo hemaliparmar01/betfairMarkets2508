@@ -1351,6 +1351,8 @@ trait FootballTrait
 
         }
 
+        MarketActivityLiquidity::rememberWaitingFixtures($getData);
+
         $marketNames = [
             'MATCH_ODDS' => 'match_odds',
             'OVER_UNDER_05' => 'ou_0_5',

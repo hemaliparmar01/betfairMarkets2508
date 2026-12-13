@@ -1,0 +1,11 @@
+[Unit]
+Description=Check BF Markets Match Scenarios every minute
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=60s
+AccuracySec=1s
+Unit=bfmarkets-production-match-scenarios-dispatch.service
+
+[Install]
+WantedBy=timers.target

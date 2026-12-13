@@ -420,16 +420,16 @@ if (! function_exists('racingFeedHealth')) {
 }
 
 if (! function_exists('GetBetfairKey')) {
-    function GetBetfairKey()
+    function GetBetfairKey(): string
     {
-        return env('Betfair_API_KEY');
+        return (string) config('sports_providers.betfair_key', '');
     }
 }
 
 if (! function_exists('GetSportApiProKey')) {
-    function GetSportApiProKey()
+    function GetSportApiProKey(): string
     {
-        return env('SPORTS_API_PRO_KEY');
+        return (string) config('sports_providers.sports_api_pro_key', '');
     }
 }
 
@@ -1627,7 +1627,7 @@ if (! function_exists('checkAuthAndSubscription')) {
 if (! function_exists('get_current_country')) {
     function get_current_country()
     {
-        if (env('APP_ENV') == 'locale') {
+        if (app()->environment('locale')) {
             return 'India';
         }
         $ip = request()->ip();

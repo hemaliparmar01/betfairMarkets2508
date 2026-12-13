@@ -811,6 +811,7 @@ class FootballController extends Controller
             }
             $response = response()->json([
                 'feed' => racingFeedHealth('prematch'),
+                'processing' => array_intersect_key(Cache::store('redis')->get('Betfair:processing:football', []), array_flip(['received_at', 'completed_at', 'queue_delay_ms', 'processing_ms'])),
                 'data' => $marketActivites,
                 'html' => view($marketActivityView, compact('marketActivites', 'hasMore', 'nextPage', 'checkAuthAndSubscription', 'marketRowsOnly', 'compactMarketRows', 'marketRowOrder'))->fragment('footballMarketRows'),
                 'has_more' => $hasMore,

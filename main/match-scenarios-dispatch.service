@@ -1,0 +1,13 @@
+[Unit]
+Description=BF Markets Match Scenarios due-fixture dispatch
+After=network.target
+
+[Service]
+Type=oneshot
+User=www
+Group=www
+WorkingDirectory=/www/wwwroot/bfmarketsanalytics.com
+ExecStart=/www/server/php/83/bin/php -c /etc/php/8.3/cli-custom/php.ini -d memory_limit=256M /www/wwwroot/bfmarketsanalytics.com/artisan scenarios:dispatch --no-interaction
+TimeoutStartSec=240
+MemoryHigh=384M
+MemoryMax=512M

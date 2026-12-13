@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Http\Controllers\Users\Football\FootballController;
 use App\Http\Controllers\Users\Football\FootballSyncController;
 use Fiber;
+use Generator;
 use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Support\Facades\Redis;
 use WeakMap;
@@ -26,12 +27,33 @@ abstract class MatchRecordCache
     /** @var array<string, array<string, mixed>> */
     private array $mainReads = [];
 
+    /** @var array<string, string> */
+    private array $mainRawReads = [];
+
+    /** @var WeakMap<Fiber, array<string, string>> */
+    private WeakMap $fiberRawReads;
+
+    /** @var array<string, float|int> */
+    private array $writeMetrics = [];
+
+    /** @return array<string, float|int> */
+    public function writeMetrics(): array
+    {
+        return $this->writeMetrics;
+    }
+
+    private function measureWrite(string $phase, float $startedAt): void
+    {
+        $this->writeMetrics[$phase] = round(($this->writeMetrics[$phase] ?? 0) + (microtime(true) - $startedAt) * 1000, 1);
+    }
+
     /** @var WeakMap<Fiber, array<string, array<string, mixed>>> */
     private WeakMap $fiberReads;
 
     public function __construct()
     {
         $this->fiberReads = new WeakMap;
+        $this->fiberRawReads = new WeakMap;
     }
 
     protected function prefix(): string
@@ -64,8 +86,9 @@ abstract class MatchRecordCache
         $fiber = Fiber::getCurrent();
         if ($fiber === null) {
             $this->mainReads = [];
+            $this->mainRawReads = [];
         } else {
-            unset($this->fiberReads[$fiber]);
+            unset($this->fiberReads[$fiber], $this->fiberRawReads[$fiber]);
         }
     }
 
@@ -121,6 +144,25 @@ abstract class MatchRecordCache
         }
 
         return $entries;
+    }
+
+    /** @return Generator<string, array<string, mixed>> */
+    public function identities(): Generator
+    {
+        $cursor = null;
+        do {
+            $scan = Redis::hscan($this->catalogKey(), $cursor, ['count' => 25]);
+            if ($scan === false) {
+                return;
+            }
+            [$cursor, $entries] = $scan;
+            foreach ($entries as $key => $json) {
+                $entry = json_decode($json, true);
+                if (is_array($entry) && ($entry['_expires_at'] ?? 0) > time()) {
+                    yield (string) $key => array_intersect_key($entry, array_flip(['unique_key', 'betfair_match_id', 'result_status', 'timestamp']));
+                }
+            }
+        } while ((int) $cursor !== 0);
     }
 
     /** @return array<string, mixed> */
@@ -191,12 +233,19 @@ abstract class MatchRecordCache
             $catalog = array_filter($catalog, static fn (array $entry): bool => isset($ids[(string) ($entry['sportsApiPro_match_id'] ?? '')]));
         }
         $result = [];
+        $rawReads = [];
+        $rawBytes = 0;
         foreach (array_chunk(array_keys($catalog), 100) as $keys) {
             $values = Redis::mget(array_map(fn (string $key): string => $this->recordKey($key), $keys));
             foreach ($keys as $position => $key) {
                 $match = json_decode($values[$position] ?? '', true);
                 if (is_array($match) && $this->allowed($match)) {
                     $result[$key] = $match;
+                    $bytes = strlen($values[$position]);
+                    if (($matchKeys !== null || $matchIds !== null) && $rawBytes + $bytes <= 8388608) {
+                        $rawReads[$key] = $values[$position];
+                        $rawBytes += $bytes;
+                    }
                 } elseif (! is_array($match)) {
                     Redis::eval('if redis.call("EXISTS", KEYS[1]) == 0 then redis.call("HDEL", KEYS[2], ARGV[1]); redis.call("HDEL", KEYS[4], ARGV[1]); if redis.call("HGET", KEYS[3], ARGV[2]) == ARGV[1] then redis.call("HDEL", KEYS[3], ARGV[2]) end end; return 1',
                         4, $this->recordKey((string) $key), $this->catalogKey(), $this->idsKey(), $this->prefix().':matches:order', (string) $key, (string) ($catalog[$key]['sportsApiPro_match_id'] ?? ''));
@@ -206,8 +255,10 @@ abstract class MatchRecordCache
         $fiber = Fiber::getCurrent();
         if ($fiber === null) {
             $this->mainReads = $result;
+            $this->mainRawReads = $rawReads;
         } else {
             $this->fiberReads[$fiber] = $result;
+            $this->fiberRawReads[$fiber] = $rawReads;
         }
 
         return $result;
@@ -283,8 +334,10 @@ abstract class MatchRecordCache
 
     public function store(array $matches, int $ttlMinutes, bool $mergeLifecycle, ?array $existing = null): void
     {
+        $this->writeMetrics = ['snapshot_reuses' => 0, 'record_reads' => 0, 'conflicts' => 0];
         $fiber = Fiber::getCurrent();
         $reads = $fiber === null ? $this->mainReads : ($this->fiberReads[$fiber] ?? []);
+        $rawReads = $fiber === null ? $this->mainRawReads : ($this->fiberRawReads[$fiber] ?? []);
         $ttl = max(60, $ttlMinutes * 60);
         $unchanged = array_filter($matches, fn (array $match, string|int $key): bool => $match === ($existing[$key] ?? $reads[$key] ?? null)
             && $this->allowed($match), ARRAY_FILTER_USE_BOTH);
@@ -317,9 +370,20 @@ LUA, [$this->recordKey((string) $key), $this->catalogKey(), (string) $key, time(
             $recordKey = $this->recordKey($key);
             $stored = false;
             for ($attempt = 0; $attempt < 5; $attempt++) {
-                $raw = Redis::get($recordKey);
-                $current = json_decode($raw ?? '[]', true) ?? [];
-                $match = $current === [] ? $incoming : $this->mergeChanges($before, $incoming, $current);
+                $startedAt = microtime(true);
+                $reuseSnapshot = $attempt === 0 && isset($rawReads[$key]) && $before === ($reads[$key] ?? null);
+                if ($reuseSnapshot) {
+                    $raw = $rawReads[$key];
+                    $current = $before;
+                    $this->writeMetrics['snapshot_reuses']++;
+                } else {
+                    $raw = Redis::get($recordKey);
+                    $current = json_decode($raw ?? '[]', true) ?? [];
+                    $this->writeMetrics['record_reads']++;
+                }
+                $this->measureWrite('record_read_ms', $startedAt);
+                $startedAt = microtime(true);
+                $match = $current === [] || $reuseSnapshot ? $incoming : $this->mergeChanges($before, $incoming, $current);
                 $verifiedRaceReopening = MatchBackup::canReopenRace($incoming, $current, $this->sport());
                 if (($current['result_status'] ?? '') === 'Finished' && ($match['result_status'] ?? '') !== 'Finished' && ! $verifiedRaceReopening) {
                     $match = $current;
@@ -341,8 +405,14 @@ LUA, [$this->recordKey((string) $key), $this->catalogKey(), (string) $key, time(
                 if (($match['timeline'] ?? []) !== ($current['timeline'] ?? [])) {
                     $this->persistTimeline($match, $current);
                 }
+                $this->measureWrite('merge_ms', $startedAt);
+                $startedAt = microtime(true);
                 $encoded = json_encode($match, JSON_THROW_ON_ERROR);
+                $this->measureWrite('encode_ms', $startedAt);
+                $startedAt = microtime(true);
                 $entry = json_encode($this->entry($key, $match, $encoded, time() + $ttl), JSON_THROW_ON_ERROR);
+                $this->measureWrite('metadata_ms', $startedAt);
+                $startedAt = microtime(true);
                 $stored = (bool) Redis::eval(<<<'LUA'
 local current = redis.call('GET', KEYS[1])
 if (ARGV[1] == '0' and current) or (ARGV[1] == '1' and current ~= ARGV[2]) then return 0 end
@@ -360,14 +430,22 @@ if ARGV[8] ~= '' then redis.call('HSET', KEYS[4], ARGV[8], ARGV[4]) end
 return 1
 LUA, 6, $recordKey, $this->catalogKey(), $this->prefix().':matches:cleaned', $this->idsKey(), $this->prefix().':matches:order', $this->prefix().':matches:order-sequence',
                     is_string($raw) ? '1' : '0', is_string($raw) ? $raw : '', $encoded, $key, $entry, $ttl, time(), (string) ($match['sportsApiPro_match_id'] ?? ''));
+                $this->measureWrite('redis_cas_ms', $startedAt);
                 if ($stored) {
                     if ($fiber === null) {
                         $this->mainReads[$key] = $match;
+                        if (isset($rawReads[$key])) {
+                            $this->mainRawReads[$key] = $encoded;
+                        }
                     } else {
                         $this->fiberReads[$fiber] = array_replace($this->fiberReads[$fiber] ?? [], [$key => $match]);
+                        if (isset($rawReads[$key])) {
+                            $this->fiberRawReads[$fiber] = array_replace($this->fiberRawReads[$fiber] ?? [], [$key => $encoded]);
+                        }
                     }
                     break;
                 }
+                $this->writeMetrics['conflicts']++;
             }
             if (! $stored) {
                 throw new LockTimeoutException('Football match changed concurrently; retry required.');

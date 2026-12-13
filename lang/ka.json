@@ -2495,5 +2495,13 @@
     "Matched volume comes from the provider. A 5-minute signal needs a full history window and is not a prediction.": "მოცულობას გვაწვდის პროვაიდერი. 5-წუთიან სიგნალს სრული ისტორია სჭირდება; ეს არ არის პროგნოზი.",
     "Sizes are available offers, not matched trades.": "მოცულობები ხელმისაწვდომი შეთავაზებებია და არა დადებული ფსონები.",
     "Volume updates about once a minute": "მოცულობა ახლდება დაახლოებით ყოველ წუთში",
-    "Market inflow, last 5m": "ბაზარზე შემოსული თანხა, ბოლო 5 წთ"
+    "Market inflow, last 5m": "ბაზარზე შემოსული თანხა, ბოლო 5 წთ",
+    "Synchronizing current Betfair quotes…": "მიმდინარე Betfair კოეფიციენტების სინქრონიზაცია…",
+    "Betfair processing is delayed. Waiting for fresh quotes…": "Betfair-ის დამუშავება დაგვიანებულია. ველოდებით ახალ კოეფიციენტებს…",
+    "Betfair feed is reconnecting. Waiting for fresh quotes…": "Betfair-ის კავშირი აღდგება. ველოდებით ახალ კოეფიციენტებს…",
+    "No markets currently meet the selected liquidity and start-time filters.": "ამჟამად არცერთი ბაზარი არ აკმაყოფილებს ლიკვიდობისა და დაწყების დროის ფილტრებს.",
+    "Synchronizing quotes": "კოეფიციენტების სინქრონიზაცია",
+    "Processing delayed": "დამუშავება დაგვიანებულია",
+    "Feed reconnecting": "კავშირი აღდგება",
+    "Current quotes unavailable — retrying automatically.": "მიმდინარე კოეფიციენტები მიუწვდომელია — ავტომატური ხელახალი ცდა."
 }

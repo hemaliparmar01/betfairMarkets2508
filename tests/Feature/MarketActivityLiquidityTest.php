@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use Amp\Websocket\Client\WebsocketConnection;
+use Amp\Websocket\WebsocketCloseCode;
 use Amp\Websocket\WebsocketTimestamp;
 use App\Console\Commands\ListenBetfairOdds;
 use App\Services\BetfairFeedSession;
@@ -48,11 +49,11 @@ class MarketActivityLiquidityTest extends TestCase
         $this->assertSame($expectedState, racingFeedHealth('prematch')['state']);
     }
 
-    #[TestWith([10, false, true, false])]
-    #[TestWith([100, false, false, false])]
-    #[TestWith([10, true, false, false])]
-    #[TestWith([10, false, false, true])]
-    public function test_socket_control_traffic_keeps_transport_alive_only_after_a_recent_actual_read(int $age, bool $closed, bool $renewed, bool $backpressured): void
+    #[TestWith([10, false, true])]
+    #[TestWith([100, false, false])]
+    #[TestWith([10, true, false])]
+    #[TestWith([null, false, false])]
+    public function test_socket_control_traffic_renews_recent_reads_and_reconnects_a_silent_transport(?int $age, bool $closed, bool $renewed): void
     {
         config(['cache.stores.redis.driver' => 'array']);
         Cache::purge('redis');
@@ -62,18 +63,45 @@ class MarketActivityLiquidityTest extends TestCase
         $socket = \Mockery::mock(WebsocketConnection::class);
         $socket->shouldReceive('isClosed')->once()->andReturn($closed);
         if (! $closed) {
-            $socket->shouldReceive('getTimestamp')->once()->with(WebsocketTimestamp::LastRead)->andReturn((float) ($now - $age));
+            $socket->shouldReceive('getTimestamp')->once()->with(WebsocketTimestamp::LastRead)->andReturn($age === null ? NAN : (float) ($now - $age));
+        }
+        if (! $closed && ! $renewed) {
+            $socket->shouldReceive('close')->once()->with(WebsocketCloseCode::GOING_AWAY, 'No incoming frames for 75 seconds');
+        } else {
+            $socket->shouldReceive('close')->never();
         }
         $listener = app(ListenBetfairOdds::class);
         (new \ReflectionProperty($listener, 'connectionStartedAt'))->setValue($listener, 10);
 
-        (new \ReflectionProperty($listener, 'ingestionBackpressured'))->setValue($listener, $backpressured);
         (new \ReflectionMethod($listener, 'recordSocketHealth'))->invoke($listener, $socket);
 
         $connection = Cache::store('redis')->get('Betfair:racing:connection');
         $this->assertSame($renewed ? $now - $age : $now - 200, $connection['at']);
         $this->assertSame($renewed ? 'live' : 'disconnected', racingFeedHealth('prematch')['state']);
         $this->assertSame($now - 500, Cache::store('redis')->get('Betfair:racing:feed:prematch')['at']);
+    }
+
+    public function test_recovery_fixtures_are_bounded_filtered_and_contain_no_stale_quotes(): void
+    {
+        $now = time();
+        $matches = [];
+        foreach (range(30, 1) as $id) {
+            $matches['match-'.$id] = ['unique_key' => 'match-'.$id, 'team1' => 'Home '.$id, 'team2' => 'Away '.$id,
+                'result_status' => 'Prematch', 'timestamp' => $now + 900 + $id, 'tournament' => 'Cup', 'markets' => [['backOdds' => 2.4]]];
+        }
+        $matches['started'] = array_replace($matches['match-1'], ['unique_key' => 'started', 'timestamp' => $now]);
+        $matches['backup'] = array_replace($matches['match-1'], ['unique_key' => 'backup', 'internal_backup' => ['reason' => 'cutoff']]);
+        $matches['finished'] = array_replace($matches['match-1'], ['unique_key' => 'finished', 'result_status' => 'Finished']);
+        $matches['far'] = array_replace($matches['match-1'], ['unique_key' => 'far', 'timestamp' => $now + 172801]);
+        request()->merge(['start_seconds' => 1200]);
+
+        MarketActivityLiquidity::rememberWaitingFixtures($matches);
+
+        $fixtures = request()->attributes->get('market_activity_waiting_fixtures');
+        $this->assertCount(20, $fixtures);
+        $this->assertSame(['id' => 'match-1', 'name' => 'Home 1 — Away 1', 'competition' => 'Cup', 'timestamp' => $now + 901], $fixtures[0]);
+        $this->assertSame('match-20', $fixtures[19]['id']);
+        $this->assertStringNotContainsString('backOdds', json_encode($fixtures));
     }
 
     #[TestWith(['live'])]

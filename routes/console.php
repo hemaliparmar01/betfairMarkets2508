@@ -183,3 +183,7 @@ Schedule::call(static function (): void {
         }
     }
 })->name('betfair-inbox-recovery')->everyMinute()->withoutOverlapping(2);
+
+Schedule::command('scenarios:dispatch')->everyMinute()->withoutOverlapping(5)->runInBackground();
+
+Schedule::command('scenarios:review-results')->dailyAt('03:00')->timezone(config('match_scenarios.review_timezone'))->withoutOverlapping(30)->runInBackground();

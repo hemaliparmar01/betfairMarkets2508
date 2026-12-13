@@ -13,6 +13,7 @@ use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
+use Throwable;
 
 class DrainBetfairOdds implements ShouldBeUnique, ShouldQueue
 {
@@ -48,6 +49,13 @@ class DrainBetfairOdds implements ShouldBeUnique, ShouldQueue
         }
         $owner = $this->job?->uuid();
         $ownerKey = 'Betfair:drain-chain:'.$this->sport;
+        $drainStartedAt = microtime(true);
+        $stage = function (string $name, array $context = []) use ($drainStartedAt): void {
+            Cache::store('redis')->put('Betfair:drain-state:'.$this->sport, [
+                'stage' => $name, 'at' => microtime(true), 'pid' => getmypid(),
+                'elapsed_ms' => round((microtime(true) - $drainStartedAt) * 1000, 1),
+            ] + $context, 600);
+        };
         try {
             if ($owner !== null) {
                 Cache::store('redis')->add($ownerKey, $owner, 75);
@@ -57,17 +65,20 @@ class DrainBetfairOdds implements ShouldBeUnique, ShouldQueue
                 Cache::store('redis')->put($ownerKey, $owner, 75);
             }
             $inbox = app(BetfairOddsInbox::class);
-            if (! $pending->handoff($this->sport, $inbox)) {
-                $this->release(1);
-
-                return;
-            }
+            $stage('legacy_handoff');
+            $legacyComplete = $pending->handoff($this->sport, $inbox);
+            $stage('reading_inbox', ['legacy_remaining' => ! $legacyComplete]);
             $readStartedAt = microtime(true);
-            $records = $inbox->nextBatch($this->sport, limit: 100, distinctSequences: true, includePartialEvents: true);
+            $batchLimit = $this->sport === 'football' ? 10 : 100;
+            $payloadLimit = $this->sport === 'football' ? 1048576 : 8388608;
+            $records = $inbox->nextBatch($this->sport, limit: $batchLimit, distinctSequences: true, includePartialEvents: true, maxPayloadBytes: $payloadLimit);
             $batchReadMs = round((microtime(true) - $readStartedAt) * 1000, 1);
             if ($records === []) {
-                if ($pending->hasLegacy($this->sport) || $inbox->hasPending($this->sport)) {
-                    $this->release(0);
+                if (! $legacyComplete || $pending->hasLegacy($this->sport) || $inbox->hasPending($this->sport)) {
+                    $stage('pending_without_readable_batch');
+                    $this->release($legacyComplete ? 0 : 1);
+                } else {
+                    $stage('idle');
                 }
 
                 return;
@@ -86,26 +97,36 @@ class DrainBetfairOdds implements ShouldBeUnique, ShouldQueue
             $processor->batchReadMs = $batchReadMs;
             $processor->batchPayloadBytes = $first['batch_bytes'] ?? 0;
             try {
+                $stage('processing_batch', ['events' => count($events), 'batch_read_ms' => $batchReadMs, 'batch_payload_bytes' => $processor->batchPayloadBytes, 'batch_event_limit' => $batchLimit, 'batch_payload_limit' => $payloadLimit]);
                 $processor->handle($listener);
             } catch (BetfairCacheBusy) {
                 if (Cache::store('redis')->add('Betfair:busy-warning:'.$this->sport, true, 30)) {
                     Log::warning('Betfair cache writer is busy; latest odds remain pending.', ['sport' => $this->sport]);
                 }
+                $stage('cache_busy');
                 $this->release(2);
 
                 return;
             }
             if (! $processor->completed) {
+                $stage('processor_lock_busy');
                 $this->release(2);
 
                 return;
             }
+            $stage('acknowledging_batch', ['events' => count($events)]);
             foreach ($records as $record) {
                 $inbox->acknowledge($this->sport, $record['receipt']);
             }
-            if ($pending->hasLegacy($this->sport) || $inbox->hasPending($this->sport)) {
+            if (! $legacyComplete || $pending->hasLegacy($this->sport) || $inbox->hasPending($this->sport)) {
+                $stage('continuing', ['events' => count($events)]);
                 $this->release(0);
+            } else {
+                $stage('caught_up', ['events' => count($events)]);
             }
+        } catch (Throwable $error) {
+            $stage('failed', ['exception_class' => $error::class]);
+            throw $error;
         } finally {
             if ($owner !== null && ! $this->job->isReleased() && Cache::store('redis')->get($ownerKey) === $owner) {
                 Cache::store('redis')->forget($ownerKey);

@@ -168,6 +168,42 @@ class TelegramListenerTest(unittest.TestCase):
             self.assertTrue(requests[0]['text'].startswith('Match: Kairat VS CS Universitatea Craiova\n'))
         self.assertEqual(scope['tsv_team_header']('malformed TSV'), '')
 
+    def test_live_score_layout_preserves_numbered_and_wrapped_club_names(self):
+        import ast
+        tree = ast.parse((ROOT / 'main/telegram-listener.py').read_text())
+        functions = [node for node in tree.body if isinstance(node, ast.FunctionDef)
+                     and node.name in ['tsv_team_header', 'hocr_team_header']]
+        scope = {'re': __import__('re')}
+        exec(compile(ast.Module(body=functions, type_ignores=[]), 'ocr-helper', 'exec'), scope)
+        header = 'level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n'
+        cases = [
+            ([(100, 65, 9, 14, '1.'), (114, 65, 35, 14, 'Koln'),
+              (201, 61, 30, 20, '1:0'), (260, 57, 120, 14, 'RasenBallsport'),
+              (260, 75, 60, 14, 'Leipzig')], '1. Koln VS RasenBallsport Leipzig'),
+            ([(100, 65, 9, 14, '1.'), (114, 65, 35, 14, 'Koln'),
+              (201, 61, 9, 20, '1'), (213, 61, 4, 20, ':'), (220, 61, 9, 20, '0'),
+              (260, 57, 120, 14, 'RasenBallsport'), (260, 75, 60, 14, 'Leipzig')],
+             '1. Koln VS RasenBallsport Leipzig'),
+            ([(50, 65, 35, 14, 'Stade'), (90, 65, 65, 14, 'Brestois'),
+              (135, 83, 20, 14, '29'), (201, 65, 30, 20, '0:0'),
+              (290, 65, 50, 14, 'Troyes'), (345, 65, 20, 14, 'AC')],
+             'Stade Brestois 29 VS Troyes AC'),
+        ]
+        for names, expected in cases:
+            words = [(20, 15, 80, 12, 'Football.'), *names, (20, 135, 40, 14, 'Total.'),
+                     (150, 200, 90, 14, '32:46'), (20, 390, 100, 14, 'Registration')]
+            tsv = header + ''.join(f'5\t1\t1\t1\t1\t{i}\t{x}\t{y}\t{w}\t{h}\t95\t{text}\n'
+                                   for i, (x, y, w, h, text) in enumerate(words))
+            hocr = ''.join(f'<span class="ocrx_word" title="bbox {x} {y} {x+w} {y+h}; x_wconf 95">{text}</span>'
+                           for x, y, w, h, text in words)
+            with self.subTest(expected=expected):
+                self.assertEqual(scope['tsv_team_header'](tsv), 'Match: ' + expected)
+                self.assertEqual(scope['hocr_team_header'](hocr), 'Match: ' + expected)
+                for location in ['main', 'server', 'local']:
+                    _, _, requests = self.execute_listener(ROOT / location / 'telegram-listener.py',
+                                                          ocr_version=b'tesseract 5.5.0', layout_tsv=tsv)
+                    self.assertTrue(requests[0]['text'].startswith('Match: ' + expected + '\n'))
+
     def test_identified_source_client_passes_the_http_gate_without_changing_authentication_or_payload(self):
         for location in ['server', 'local']:
             with self.subTest(location=location):

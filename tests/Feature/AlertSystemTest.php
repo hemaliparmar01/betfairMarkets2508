@@ -3177,6 +3177,55 @@ OCR;
             && str_contains($request['text'], 'League: UEFA Conference League') && str_contains($request['text'], 'Betfair Back Odds: —'));
     }
 
+    #[TestWith(["Match: 1. Koln VS RasenBallsport Leipzig\nFootball. Germany. Bundesliga\n12 Dec 2026 (16:15)\n1:0\nTotal. Over (1.5). 1st half 1.52\nLIVE time elapsed: 23:58", '1. Koln vs RasenBallsport Leipzig', '1 - 0', 23])]
+    #[TestWith(["Match: Stade Brestois 29 VS Troyes AC\nFootball. France. Ligue 1\n12 Dec 2026 (21:30)\n0:0\nTotal. Over (0.5). 1st half 1.52\ntime elapsed: 14:04\nStade aa Go vs Troyes AC", 'Stade Brestois 29 vs Troyes AC', '0 - 0', 14])]
+    public function test_live_source_layout_names_survive_without_local_fixtures(string $text, string $expected, string $score, int $minute): void
+    {
+        config(['services.telegram.allow_unresolved_source' => false]);
+
+        $id = app(AlertService::class)->source($this->source($text));
+
+        $this->assertNotNull($id);
+        $payload = json_decode(DB::table('alerts')->find($id)->payload, true);
+        $this->assertSame($expected, $payload['match']);
+        $this->assertSame($score, $payload['score']);
+        $this->assertSame($minute, (int) $payload['minute']);
+        $this->assertDatabaseCount('football_matches', 0);
+    }
+
+    #[TestWith(['32:46'])]
+    #[TestWith(['14:04'])]
+    #[TestWith(['23 - 58'])]
+    public function test_source_update_never_treats_a_detached_clock_as_a_football_score(string $clock): void
+    {
+        config(['services.telegram.allow_unresolved_source' => true]);
+        $service = app(AlertService::class);
+        $parent = $service->source($this->source("Match: 1. Koln VS RasenBallsport Leipzig\nLeague: Bundesliga\nOver 1.5 Goals 1st half\nScore: 1 - 0\nTime: 23'"));
+
+        $id = $service->source([...$this->source("GOAL!\n".$clock."\nTime: 32'"), 'message_id' => 11, 'reply_message_id' => 10]);
+
+        $this->assertNotNull($id);
+        $payload = json_decode(DB::table('alerts')->find($id)->payload, true);
+        $this->assertSame('1. Koln vs RasenBallsport Leipzig', $payload['match']);
+        $this->assertSame('—', $payload['score']);
+        $this->assertSame($parent, $payload['context']['parent_alert_id']);
+    }
+
+    public function test_source_prefers_an_explicit_score_over_clock_fragments_on_a_compact_update(): void
+    {
+        config(['services.telegram.allow_unresolved_source' => false]);
+        $service = app(AlertService::class);
+        $parent = $service->source($this->source("Match: 1. Koln VS RasenBallsport Leipzig\nLeague: Bundesliga\nOver 1.5 Goals 1st half\nScore: 1 - 0\nTime: 23'"));
+
+        $id = $service->source([...$this->source('GOAL! Score: 2 - 0 time elapsed: 32:46'), 'message_id' => 11, 'reply_message_id' => 10]);
+
+        $payload = json_decode(DB::table('alerts')->find($id)->payload, true);
+        $this->assertSame('1. Koln vs RasenBallsport Leipzig', $payload['match']);
+        $this->assertSame('2 - 0', $payload['score']);
+        $this->assertSame(32, (int) $payload['minute']);
+        $this->assertSame($parent, $payload['context']['parent_alert_id']);
+    }
+
     public function test_source_matching_database_enriches_image_names_without_replacing_them_with_short_aliases(): void
     {
         $this->fixture(['team1' => 'Kairat', 'team2' => 'Craiova', 'tournament' => 'UEFA Conference League']);

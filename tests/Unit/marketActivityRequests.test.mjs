@@ -3,6 +3,7 @@ import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { marketHasActiveLiquidity } from '../../resources/users/js/marketActivityStream.js';
+import { waitingMarketFixtures } from '../../resources/users/js/marketActivityRows.js';
 
 const source = readFileSync(new URL('../../resources/views/users/sports/Football/marketActivity.blade.php', import.meta.url), 'utf8');
 const requests = source.slice(source.indexOf('async function reloadMarketActivity('), source.indexOf("document.querySelectorAll('.filter-pill')"));
@@ -158,7 +159,8 @@ test('late refresh completion cannot clear a newer request', async () => {
 test('the empty-state renderer does not show No data available while pagination is loading', () => {
     const empty = { hidden: false };
     const context = {
-        events: [], serverNow: () => 1000, selectedMarket: null, marketLoading: 'append',
+        events: [], serverNow: () => 1000, selectedMarket: null, marketLoading: 'append', marketPipeline: null,
+        waitingFixtures: [], activeStartSeconds: 0, window: { waitingMarketFixtures }, marketLazyLoader: null,
         eventsBody: { querySelectorAll: () => [], querySelector: () => empty },
     };
     const start = source.indexOf('function applyStartFilter()');

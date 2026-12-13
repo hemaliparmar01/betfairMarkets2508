@@ -1,0 +1,19 @@
+[Unit]
+Description=BF Markets Match Scenarios explanation worker
+After=network.target
+
+[Service]
+Type=simple
+User=www
+Group=www
+WorkingDirectory=/www/wwwroot/bfmarketsanalytics.com
+ExecStart=/www/server/php/83/bin/php -c /etc/php/8.3/cli-custom/php.ini -d memory_limit=256M /www/wwwroot/bfmarketsanalytics.com/artisan queue:work --queue=match-scenarios,match-scenario-reviews --sleep=1 --timeout=80 --tries=3 --memory=192 --max-jobs=50 --max-time=3600
+Restart=always
+RestartSec=5
+TimeoutStopSec=90
+KillSignal=SIGTERM
+MemoryHigh=384M
+MemoryMax=512M
+
+[Install]
+WantedBy=multi-user.target

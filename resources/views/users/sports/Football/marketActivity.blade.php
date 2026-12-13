@@ -1139,6 +1139,12 @@
                     @endif
                     <script type="application/json" data-market-server-time>{{ microtime(true) }}</script>
                     <script type="application/json" data-market-snapshot-time>{{ request()->server('REQUEST_TIME_FLOAT', microtime(true)) }}</script>
+                    @php
+                        $marketProcessingHealth = array_intersect_key(\Illuminate\Support\Facades\Cache::store('redis')->get('Betfair:processing:'.$marketActivitySport, []), array_flip(['received_at', 'completed_at', 'queue_delay_ms', 'processing_ms']));
+                        $marketInitialFeedHealth = racingFeedHealth(in_array($marketActivitySport, ['horseracing', 'greyhounds'], true) ? ($marketActivitySport === 'horseracing' ? 'horse_prematch' : 'greyhounds') : 'prematch');
+                    @endphp
+                    <script type="application/json" data-market-processing>@json($marketProcessingHealth)</script>
+                    <script type="application/json" data-market-waiting-fixtures>@json(request()->attributes->get('market_activity_waiting_fixtures', []))</script>
                     @unless ($compactMarketRows ?? false)
                     <script type="application/json" data-market-events>@json($marketActivites)</script>
                     @if ($marketRowsOnly && isset($marketRowOrder, $marketRowVersions))
@@ -1299,6 +1305,7 @@
                 let activeFootballFilter = document.querySelector('.filter-pill.active')?.dataset.filter || 'all';
 
                 let activeStartSeconds = @json($marketStartWindow);
+                let waitingFixtures = JSON.parse(eventsBody.querySelector('[data-market-waiting-fixtures]').textContent);
                 let serverClockOffset = Number(eventsBody.querySelector('[data-market-server-time]').textContent) * 1000 - Date.now();
                 const serverNow = () => (Date.now() + serverClockOffset) / 1000;
 
@@ -1335,6 +1342,38 @@
                         }
                     }
                     if (countryRow) countryRow.hidden = !countryVisible;
+                    eventsBody.querySelectorAll('[data-market-waiting-row]').forEach(row => row.remove());
+                    const waiting = window.waitingMarketFixtures(waitingFixtures, marketPipeline, visibleIds.size, now, activeStartSeconds);
+                    if (waiting.length > 0) {
+                        const notice = document.createElement('tr');
+                        notice.dataset.marketWaitingRow = '';
+                        const message = document.createElement('td');
+                        message.colSpan = 14;
+                        message.style.cssText = 'white-space:normal;overflow-wrap:anywhere;padding:16px;';
+                        message.textContent = @json(__('Current quotes unavailable — retrying automatically.'));
+                        notice.append(message);
+                        eventsBody.append(notice);
+                    }
+                    for (const fixture of waiting) {
+                        const row = document.createElement('tr');
+                        row.dataset.marketWaitingRow = '';
+                        row.setAttribute('aria-disabled', 'true');
+                        const start = new Intl.DateTimeFormat(document.documentElement.lang === 'ka' ? 'ka-GE' : 'en-GB', {
+                            timeZone: @json(getCurrentUserTimezone()), hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+                        }).format(new Date(fixture.timestamp * 1000));
+                        const cell = document.createElement('td');
+                        cell.colSpan = 14;
+                        cell.style.cssText = 'white-space:normal;overflow-wrap:anywhere;padding:12px 16px;';
+                        const name = document.createElement('div');
+                        name.style.cssText = 'white-space:normal;overflow-wrap:anywhere;font-weight:600;';
+                        name.textContent = fixture.name;
+                        const details = document.createElement('div');
+                        details.style.cssText = 'white-space:normal;overflow-wrap:anywhere;font-size:12px;margin-top:4px;opacity:.75;';
+                        details.textContent = `${start} · ${fixture.competition}`;
+                        cell.append(name, details);
+                        row.append(cell);
+                        eventsBody.append(row);
+                    }
                     let empty = eventsBody.querySelector('[data-market-empty]');
                     if (!visibleIds.size && !empty) {
                         empty = document.createElement('tr');
@@ -1342,7 +1381,15 @@
                         empty.innerHTML = @json('<td colspan="14" class="py-10 text-center">'.__('No data available.').'</td>');
                         eventsBody.append(empty);
                     }
-                    if (empty) empty.hidden = visibleIds.size > 0 || marketLoading === 'append';
+                    if (empty) {
+                        const message = marketPipeline === 'synchronizing' ? @json(__('Synchronizing current Betfair quotes…'))
+                            : marketPipeline === 'delayed' ? @json(__('Betfair processing is delayed. Waiting for fresh quotes…'))
+                            : marketPipeline === 'disconnected' ? @json(__('Betfair feed is reconnecting. Waiting for fresh quotes…'))
+                            : @json(__('No markets currently meet the selected liquidity and start-time filters.'));
+                        if (empty.firstElementChild) empty.firstElementChild.textContent = message;
+                        empty.hidden = visibleIds.size > 0 || waiting.length > 0 || marketLoading === 'append';
+                    }
+                    if (marketLazyLoader && !marketHasMore) marketLazyLoader.hidden = visibleIds.size === 0 && marketPipeline !== 'live';
                     if (selectedMarket && !hasActiveLiquidity(selectedMarket)) window.closeDetail();
                 }
 
@@ -1381,7 +1428,7 @@
                     if (!marketLazyLoader) return;
                     marketLazyLoader.classList.remove('hidden');
                     marketLazyLoader.dataset.hasMore = marketHasMore ? 'true' : 'false';
-                    marketLazyLoader.hidden = false;
+                    marketLazyLoader.hidden = !marketHasMore && typeof marketPipeline !== 'undefined' && marketPipeline !== 'live';
                     marketLazyLoader.dataset.nextPage = marketHasMore ? String(marketNextPage) : '';
                     if (marketObserver && previousPage !== marketNextPage) {
                         marketObserver.unobserve(marketLazyLoader);
@@ -1399,6 +1446,7 @@
                 }
 
                 let racingFeedMonitor = null;
+                let marketPipeline = window.marketPipelineState(@json($marketInitialFeedHealth), JSON.parse(eventsBody.querySelector('[data-market-processing]').textContent), serverNow());
                 function receiveMarketRows(payload, append = false, flashChanges = false, retainStream = true) {
                     const apply = () => applyMarketRows(payload, append, flashChanges, retainStream);
                     return globalThis.preserveLiveLayout ? globalThis.preserveLiveLayout(eventsBody, apply) : apply();
@@ -1408,6 +1456,15 @@
                     const template = document.createElement('template');
                     template.innerHTML = `<table><tbody>${payload.html}</tbody></table>`;
                     const body = template.content.querySelector('tbody');
+                    const processing = body.querySelector('[data-market-processing]');
+                    if (payload.feed && (processing || payload.processing)) {
+                        marketPipeline = window.marketPipelineState(payload.feed, processing ? JSON.parse(processing.textContent) : payload.processing, serverNow());
+                        updateMarketTransport();
+                    }
+                    processing?.remove();
+                    const waitingPayload = body.querySelector('[data-market-waiting-fixtures]');
+                    if (waitingPayload) waitingFixtures = JSON.parse(waitingPayload.textContent);
+                    waitingPayload?.remove();
                     const options = body.querySelector('[data-market-options]');
                     if (options) {
                         const select = document.querySelector('.market-select');
@@ -1444,8 +1501,13 @@
                         const firstCountry = body.querySelector('tr[data-market-country]');
                         const lastCountry = [...eventsBody.querySelectorAll('[data-market-country]')].at(-1);
                         if (firstCountry && firstCountry.dataset.marketCountry === lastCountry?.dataset.marketCountry) firstCountry.remove();
+                        const existingRows = new Map(Array.from(eventsBody.querySelectorAll('tr[data-id]'), row => [row.dataset.id, row]));
+                        for (const incoming of [...body.querySelectorAll('tr[data-id]')]) {
+                            const existing = existingRows.get(incoming.dataset.id);
+                            if (existing) existing.replaceWith(incoming);
+                        }
                         eventsBody.append(...body.children);
-                        events.push(...data);
+                        events.splice(0, events.length, ...window.mergeMarketPage(events, data));
                     } else {
                         replaceMarketActivityRows(data, body, flashChanges, order);
                     }
@@ -1872,7 +1934,10 @@
                 }
                 function updateMarketTransport() {
                     const label = document.getElementById('marketTransportLabel');
-                    if (label) label.textContent = streamConnected ? @json(__('WS Feed')) : @json(__('Refresh latency'));
+                    if (label) label.textContent = marketPipeline === 'synchronizing' ? @json(__('Synchronizing quotes'))
+                        : marketPipeline === 'delayed' ? @json(__('Processing delayed'))
+                        : marketPipeline === 'disconnected' ? @json(__('Feed reconnecting'))
+                        : streamConnected ? @json(__('WS Feed')) : @json(__('Refresh latency'));
                 }
                 function connectMarketSport() {
                     if (marketChannel) window.Echo?.leave(marketChannel);
@@ -1905,6 +1970,8 @@
                     event.preventDefault();
                     if (tab.dataset.sport === marketSport) return;
                     marketSport = tab.dataset.sport;
+                    marketPipeline = null;
+                    waitingFixtures = [];
                     marketSourceUrl = tab.href;
                     marketSportRevision++;
                     needsSportMetadata = true;

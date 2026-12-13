@@ -17,6 +17,7 @@ use App\Http\Controllers\Users\HorseRacing\HorseRacingController;
 use App\Http\Controllers\Users\IceHockey\IceHockeyController;
 use App\Http\Controllers\Users\MarketActivityQuoteController;
 use App\Http\Controllers\Users\MarketVectorsGuideController;
+use App\Http\Controllers\Users\MatchScenarioController;
 use App\Http\Controllers\Users\MatchVolumeController;
 use App\Http\Controllers\Users\NotificationController;
 use App\Http\Controllers\Users\SessionStatusController;
@@ -88,6 +89,8 @@ Route::put('my-profile', [AuthController::class, 'updateProfile'])->middleware('
 Route::get('my-profile/avatar', [AuthController::class, 'avatar'])->middleware('auth:customers')->name('customers.avatar');
 
 Route::get('/', [StaticPageController::class, 'home'])->name('home');
+Route::get('/en/market-scenarios', [MatchScenarioController::class, 'index'])->defaults('locale', 'en')->middleware(EnsureFixtureAccess::class)->name('scenarios.en');
+Route::get('/market-scenarios', [MatchScenarioController::class, 'index'])->defaults('locale', 'ka')->middleware(EnsureFixtureAccess::class)->name('scenarios.ka');
 Route::get('/en/volume-rating', [MatchVolumeController::class, 'index'])->defaults('locale', 'en')->middleware(EnsureFixtureAccess::class)->name('volume-rating.en');
 Route::get('/volume-rating', [MatchVolumeController::class, 'index'])->defaults('locale', 'ka')->middleware(EnsureFixtureAccess::class)->name('volume-rating.ka');
 Route::get('/volume-rating/data', [MatchVolumeController::class, 'snapshot'])->middleware(EnsureFixtureAccess::class)->name('volume-rating.data');

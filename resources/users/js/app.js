@@ -1,3 +1,7 @@
+import { mergeMarketPage, marketPipelineState, waitingMarketFixtures } from './marketActivityRows.js';
+window.mergeMarketPage = mergeMarketPage;
+window.marketPipelineState = marketPipelineState;
+window.waitingMarketFixtures = waitingMarketFixtures;
 import { preserveLiveLayout } from './liveLayout.js';
 window.preserveLiveLayout = preserveLiveLayout;
 import { createMarketChartLoader } from './marketCharts.js';

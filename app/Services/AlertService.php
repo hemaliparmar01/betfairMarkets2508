@@ -419,7 +419,8 @@ class AlertService
         $goal = $goal || preg_match('/^\h*(?:Status\s*:\s*)?(?:Signal\h+)?(?:Won|Paid\s*out)[\h\p{So}\p{Sk}\x{FE0F}\x{200D}!]*$/imu', $text) === 1;
         $hasMinute = preg_match('/\b(\d{1,3}(?:\+\d{1,2})?)\s*[\x{0027}\x{2019}\x{2032}]/u', $text, $minute)
             || preg_match('/\b(?:1st\s*half\s*[-–:]|time\s+elapsed\s*:)\s*(\d{1,2}):[0-5]\d\b/iu', $text, $minute);
-        $hasScore = preg_match('~(?<![\d:/-])(\d{1,2})\h*[-:–]\h*(\d{1,2})(?![\d:/-])~u', preg_replace('/^.*(?:1st\s*half\s*[-–:]|time\s+elapsed\s*:|\b\d{1,2}\h+[\p{L}.]+\h+20\d{2}\h*\(\d{1,2}:\d{2}\)|\b\d{1,2}[.\/-]\d{1,2}[.\/-]20\d{2}\h+\d{1,2}:\d{2}).*$/imu', '', $text), $score);
+        $score = $this->sourceScore($text);
+        $hasScore = $score !== null;
         $settlement = null;
         if (preg_match('/^\h*(?:(?:Status|Signal)\h*:\h*)?(Won|Paid\h*out|Lost|Void|Refunded|Cancelled)[\h!]*$/imu', $text, $result)) {
             $settlement = match (strtolower(preg_replace('/\s+/', '', $result[1]))) {
@@ -465,7 +466,7 @@ class AlertService
                 $teams = [null, $wrappedTeams['home'], $wrappedTeams['away']];
                 $teamPairs[] = [$wrappedTeams['home_prefix'], $wrappedTeams['away_prefix']];
             } else {
-                $hasTeams = preg_match('/^\h*([\p{L}][^\n:]+?)\h+\d{1,2}\h*[:–-]\h*\d{1,2}\h+[\p{P}\p{S}\h]*([\p{L}][^\n:]+?)(?:\n([\p{L}][\p{L} .-]+)(?=\n\h*\d))?\h*$/mu', $cardText, $teams);
+                $hasTeams = preg_match('/^\h*((?:[0-9]{1,2}\.\h*)?[\p{L}][^\n:]+?)\h+\d{1,2}\h*[:–-]\h*\d{1,2}\h+[\p{P}\p{S}\h]*([\p{L}][^\n:]+?)(?:\n([\p{L}][\p{L} .-]+)(?=\n\h*\d))?\h*$/mu', $cardText, $teams);
                 if ($hasTeams && isset($teams[3])) {
                     $teamPairs[] = [trim($teams[1].' '.$teams[3]), trim($teams[2])];
                     $teams[2] .= ' '.$teams[3];
@@ -673,6 +674,28 @@ class AlertService
         return $id;
     }
 
+    /** @return array{0: string, 1: string, 2: string}|null */
+    private function sourceScore(string $text): ?array
+    {
+        $scoreText = preg_replace('/\b(?:1st\h*half\h*[-–:]|time(?:\h+elapsed)?\h*:)\h*\d{1,3}:[0-5]\d\b/iu', '', $text);
+        $scoreText = preg_replace('/^.*(?:\b\d{1,2}\h+[\p{L}.]+\h+20\d{2}\h*\(\d{1,2}:\d{2}\)|\b\d{1,2}[.\/-]\d{1,2}[.\/-]20\d{2}\h+\d{1,2}:\d{2}).*$/imu', '', $scoreText);
+        if (preg_match('/\b(?:New\h+)?Score\h*:\h*(\d{1,2})\h*[-:–]\h*(\d{1,2})(?!\d)/iu', $scoreText, $score)) {
+            return (int) $score[1] <= 20 && (int) $score[2] <= 20 ? $score : null;
+        }
+        if (preg_match_all('~(?<![\d:/-])(\d{1,2})\h*([-:–])\h*(\d{1,2})(?![\d:/-])~u', $scoreText, $candidates, PREG_SET_ORDER)) {
+            foreach ($candidates as $candidate) {
+                if ((int) $candidate[1] > 20 || (int) $candidate[3] > 20
+                    || ($candidate[2] === ':' && (mb_strlen($candidate[1]) > 1 || mb_strlen($candidate[3]) > 1))) {
+                    continue;
+                }
+
+                return [$candidate[0], $candidate[1], $candidate[3]];
+            }
+        }
+
+        return null;
+    }
+
     /** @return array{string, string}|null */
     private function versusSourceTeams(string $text): ?array
     {
@@ -692,13 +715,13 @@ class AlertService
             $away = trim($names[2]);
             for ($offset = 0; $offset < 2; $offset++) {
                 $continuation = $lines[$next + $offset] ?? '';
-                if (! preg_match('/^[\p{L}][\p{L}\p{M}\h.\x{0027}\x{2019}-]*$/u', $continuation)
+                if (! preg_match('/^[\p{L}][\p{L}\p{M}\p{N}\h.\x{0027}\x{2019}-]*$/u', $continuation)
                     || preg_match('/^(?:Total|Over|Under|Status|Accepted|Football|League|Market|LIVE|Registration|Download|A goal|Goal in|Leave|Reply|Share|CODE|Betfair|Pinnacle)\b/iu', $continuation)) {
                     break;
                 }
                 $away .= ' '.$continuation;
             }
-            $plausible = static fn (string $name): bool => preg_match('/^\p{L}/u', $name) === 1
+            $plausible = static fn (string $name): bool => preg_match('/^(?:[0-9]{1,2}\.\h*)?\p{L}/u', $name) === 1
                 && preg_match('/\p{L}{3}/u', $name) === 1
                 && ! preg_match('/^(?:Status|Accepted|Football|League|Market|Total|Registration|Download|Leave|eave|Reply|Share|Comment)\b/iu', $name);
             if ($plausible($home) && $plausible($away)) {
@@ -756,7 +779,7 @@ class AlertService
     private function unresolvedSource(array $message, ?array $signal, array $details): ?int
     {
         $clearSourceNames = $this->versusSourceTeams(implode("\n", array_filter([$details['home'] ?? '', 'VS', $details['away'] ?? '']))) !== null;
-        if (! config('services.telegram.allow_unresolved_source') && ! $clearSourceNames) {
+        if (! config('services.telegram.allow_unresolved_source') && ! $clearSourceNames && ! $details['goal']) {
             return null;
         }
         if (! $details['goal'] && $signal !== null) {
@@ -806,6 +829,10 @@ class AlertService
             return trim(preg_replace('/[^\p{L}\p{N}\h().\x{0027}\x{2019}-]/u', '', $value));
         };
         $names = isset($parentPayload['match']) ? explode(' vs ', $parentPayload['match'], 2) : [];
+        if (! config('services.telegram.allow_unresolved_source') && ! $clearSourceNames
+            && (count($names) !== 2 || $this->versusSourceTeams(implode(' VS ', $names)) === null)) {
+            return null;
+        }
         $match = ['sportsApiPro_match_id' => $parent?->match_id ?? 'telegram-source:'.hash('sha256', $message['source'].'|'.$message['message_id']),
             'team1' => $names[0] ?? $name($details['home']), 'team2' => $names[1] ?? $name($details['away']),
             'tournament' => $parentPayload['league'] ?? ($details['competition'] ?: '—'), 'result_status' => $details['status']];

@@ -111,6 +111,7 @@ class MarketActivityLiquidity
      */
     public static function paginateMatches(array $matches, int $page, int $perPage, bool $racing = false): array
     {
+        self::rememberWaitingFixtures($matches);
         $health = [];
         $now = microtime(true);
         $filter = request()->input('type');
@@ -148,6 +149,33 @@ class MarketActivityLiquidity
         }
 
         return ['matches' => $selected, 'has_more' => $total > $offset + $perPage, 'next_page' => $total > $offset + $perPage ? $page + 1 : null];
+    }
+
+    /**
+     * Keep fixture identities available during feed recovery, without exposing old quotes as signals.
+     * Call only after the sport, permissions, favorites and time-window filters have run.
+     *
+     * @param  array<string|int, array<string, mixed>>  $matches
+     */
+    public static function rememberWaitingFixtures(array $matches): void
+    {
+        $fixtures = [];
+        foreach ($matches as $key => $match) {
+            if (($match['result_status'] ?? '') !== 'Prematch'
+                || ! MarketActivityTiming::matchesStartWindow((int) ($match['timestamp'] ?? 0))
+                || ! empty($match['internal_backup']) || ! empty($match['hidden'])) {
+                continue;
+            }
+            $name = trim(implode(' — ', array_filter([$match['team1'] ?? '', $match['team2'] ?? ''])));
+            if ($name === '') {
+                continue;
+            }
+            $identity = (string) ($match['unique_key'] ?? $key);
+            $fixtures[$identity] = ['id' => $identity, 'name' => $name,
+                'competition' => (string) ($match['tournament'] ?? ''), 'timestamp' => (int) $match['timestamp']];
+        }
+        uasort($fixtures, static fn (array $left, array $right): int => ($left['timestamp'] <=> $right['timestamp']) ?: strcmp($left['id'], $right['id']));
+        request()->attributes->set('market_activity_waiting_fixtures', array_slice(array_values($fixtures), 0, 20));
     }
 
     /**

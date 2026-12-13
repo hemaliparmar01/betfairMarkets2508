@@ -7,6 +7,7 @@ use Amp\Websocket\Client\Rfc6455Connector;
 use Amp\Websocket\Client\WebsocketConnection;
 use Amp\Websocket\Client\WebsocketHandshake;
 use Amp\Websocket\PeriodicHeartbeatQueue;
+use Amp\Websocket\WebsocketCloseCode;
 use Amp\Websocket\WebsocketTimestamp;
 use App\Events\AmericanFootballSportsScoreUpdated;
 use App\Events\BaseballSportsScoreUpdated;
@@ -37,6 +38,7 @@ use App\Services\SportsMatchCache;
 use Illuminate\Console\Command;
 use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Redis;
@@ -262,13 +264,17 @@ class ListenBetfairOdds extends Command
                             $snapshotStarted[$feed] = true;
                         }
 
+                        $snapshotCount = 0;
                         foreach (($frame['liveMap'] ?? []) as $eventId => $event) {
                             if (! is_array($event)) {
                                 continue;
                             }
 
                             $books[$feed][(string) $eventId] = BetfairOrderBook::fromArray($event);
-                            $snapshotChanges[$feed][(string) $eventId] = $event;
+                            $snapshotChanges[$feed][(string) $eventId] = $books[$feed][(string) $eventId];
+                            if (++$snapshotCount % 25 === 0) {
+                                delay(0.001);
+                            }
                         }
 
                         if (array_key_exists('final', $frame) && $frame['final'] !== true) {
@@ -279,15 +285,7 @@ class ListenBetfairOdds extends Command
                         $snapshotChanges[$feed] = [];
                         $snapshotStarted[$feed] = false;
                         if (in_array($feed, ['greyhounds', 'horse_prematch'], true) && ($frame['meta']['stale'] ?? false) === false) {
-                            $cacheKey = $feed === 'greyhounds' ? 'Greyhounds:matches' : 'HorseRacing:matches';
-                            $index = getInRedis($cacheKey, fixtureIndex: true);
-                            $knownRaces = $index['matches'] ?? getInRedis($cacheKey, readOnly: true) ?? [];
-                            foreach ($knownRaces as $race) {
-                                if (($race['result_status'] ?? '') !== 'Finished' && ! isset($books[$feed][(string) $race['betfair_match_id']])) {
-                                    $changedEvents[(string) $race['betfair_match_id']] = $feed === 'horse_prematch' ? ['snapshot_missing' => true] : ['removed' => true];
-                                }
-                            }
-                            unset($index, $knownRaces);
+                            $changedEvents += $this->missingSnapshotEvents($feed, $books[$feed]);
                         }
                     } elseif ($type === 'update') {
                         foreach (($frame['changed'] ?? []) as $eventId => $event) {
@@ -357,33 +355,8 @@ class ListenBetfairOdds extends Command
                         continue;
                     }
 
-                    $racing = in_array($feed, ['greyhounds', 'horse_prematch'], true);
-                    foreach ($changedEvents as $eventId => $event) {
-                        $event['_liquidity_session'] = $connectedAt;
-                        $event['_liquidity_feed'] = $feed;
-                        $terminal = $racing && (($event['snapshot_missing'] ?? false) || ($event['removed'] ?? false) || in_array($event['win_market_status'] ?? $event['status'] ?? '', ['SUSPENDED', 'CLOSED'], true));
-                        if ($terminal && isset($pendingChanges[$feed][$eventId])) {
-                            try {
-                                $this->dispatchPendingChanges($pendingChanges);
-                            } catch (Throwable $e) {
-                                Log::warning('Betfair race status deferred until pending odds are recorded', ['exception' => $e::class]);
-                            }
-                        }
-                        if ($racing && isset($pendingChanges[$feed][$eventId])) {
-                            $pending = &$pendingChanges[$feed][$eventId];
-                            while (isset($pending['_next_event'])) {
-                                $pending = &$pending['_next_event'];
-                            }
-                            if ($terminal || ($pending['snapshot_missing'] ?? false) || ($pending['removed'] ?? false) || in_array($pending['win_market_status'] ?? $pending['status'] ?? '', ['SUSPENDED', 'CLOSED'], true)) {
-                                $pending = &$pending['_next_event'];
-                            }
-                            $pending = $this->bufferOddsEvent($pending ?? [], $event, microtime(true));
-                            unset($pending);
-
-                            continue;
-                        }
-                        $pendingChanges[$feed][$eventId] = $this->bufferOddsEvent($pendingChanges[$feed][$eventId] ?? [], $event, microtime(true));
-                    }
+                    unset($frame, $event);
+                    $this->bufferChangedEvents($changedEvents, $pendingChanges, $feed, $connectedAt);
 
                     if ($flushTimer === null) {
                         $flushTimer = EventLoop::repeat(0.25, function (string $callbackId) use (&$flushTimer, &$pendingChanges, &$nextFlushAt, &$books): void {
@@ -475,7 +448,15 @@ class ListenBetfairOdds extends Command
                 return;
             }
             $lastRead = $socket->getTimestamp(WebsocketTimestamp::LastRead);
-            if ($lastRead <= 0 || microtime(true) - $lastRead > 75) {
+            $now = microtime(true);
+            $lastActivity = is_finite($lastRead) && $lastRead > 0 ? $lastRead : $this->connectionStartedAt;
+            if ($lastActivity > 0 && $now - $lastActivity > 75) {
+                Log::warning('Betfair Odds socket stopped receiving frames; reconnecting.', ['idle_seconds' => round($now - $lastActivity, 1)]);
+                $socket->close(WebsocketCloseCode::GOING_AWAY, 'No incoming frames for 75 seconds');
+
+                return;
+            }
+            if (! is_finite($lastRead) || $lastRead <= 0) {
                 return;
             }
             $this->recordConnectionHeartbeat($lastRead);
@@ -587,6 +568,85 @@ class ListenBetfairOdds extends Command
         } finally {
             $this->dispatchingPendingChanges = false;
         }
+    }
+
+    /**
+     * Release snapshot books one at a time and journal bounded groups so heartbeat and signal
+     * callbacks can run while a large snapshot is being accepted.
+     *
+     * @param  array<string|int, array<string, mixed>|BetfairOrderBook>  $changedEvents
+     * @param  array<string, array<string|int, array<string, mixed>>>  $pendingChanges
+     */
+    private function bufferChangedEvents(array &$changedEvents, array &$pendingChanges, string $feed, float $connectedAt): void
+    {
+        $racing = in_array($feed, ['greyhounds', 'horse_prematch'], true);
+        $count = 0;
+        foreach ($changedEvents as $eventId => $book) {
+            $event = $book instanceof BetfairOrderBook ? $book->toArray() : $book;
+            $event['_liquidity_session'] = $connectedAt;
+            $event['_liquidity_feed'] = $feed;
+            $terminal = $racing && (($event['snapshot_missing'] ?? false) || ($event['removed'] ?? false)
+                || in_array($event['win_market_status'] ?? $event['status'] ?? '', ['SUSPENDED', 'CLOSED'], true));
+            if ($terminal && isset($pendingChanges[$feed][$eventId])) {
+                try {
+                    $this->dispatchPendingChanges($pendingChanges);
+                } catch (Throwable $error) {
+                    Log::warning('Betfair race status deferred until pending odds are recorded', ['exception' => $error::class]);
+                }
+            }
+            if ($racing && isset($pendingChanges[$feed][$eventId])) {
+                $pending = &$pendingChanges[$feed][$eventId];
+                while (isset($pending['_next_event'])) {
+                    $pending = &$pending['_next_event'];
+                }
+                if ($terminal || ($pending['snapshot_missing'] ?? false) || ($pending['removed'] ?? false)
+                    || in_array($pending['win_market_status'] ?? $pending['status'] ?? '', ['SUSPENDED', 'CLOSED'], true)) {
+                    $pending = &$pending['_next_event'];
+                }
+                $pending = $this->bufferOddsEvent($pending ?? [], $event, microtime(true));
+                unset($pending);
+            } else {
+                $pendingChanges[$feed][$eventId] = $this->bufferOddsEvent($pendingChanges[$feed][$eventId] ?? [], $event, microtime(true));
+            }
+            unset($changedEvents[$eventId], $book, $event);
+            if (++$count % 25 === 0) {
+                try {
+                    $this->dispatchPendingChanges($pendingChanges);
+                } catch (Throwable $error) {
+                    Log::warning('Betfair snapshot journal deferred; observations retained.', ['feed' => $feed, 'exception' => $error::class]);
+                }
+                delay(0.001);
+            }
+        }
+    }
+
+    /**
+     * Snapshot membership needs identities, not the complete racing catalog and runner books.
+     *
+     * @param  array<string|int, BetfairOrderBook>  $books
+     * @return array<string|int, array<string, bool>>
+     */
+    private function missingSnapshotEvents(string $feed, array $books): array
+    {
+        $cacheKey = $feed === 'greyhounds' ? 'Greyhounds:matches' : 'HorseRacing:matches';
+        $cache = sportsMatchRecordCache($cacheKey);
+        $races = $cache !== null ? $cache->identities()
+            : DB::table($feed === 'greyhounds' ? 'greyhounds_matches' : 'horse_racing_matches')
+                ->select(['id', 'betfair_match_id', 'result_status'])->where('result_status', '!=', 'Finished')->lazyById(25);
+        $missing = [];
+        $count = 0;
+        foreach ($races as $race) {
+            $race = (array) $race;
+            $id = (string) ($race['betfair_match_id'] ?? '');
+            if ($id !== '' && ($race['result_status'] ?? '') !== 'Finished' && ! isset($books[$id])) {
+                $missing[$id] = $feed === 'horse_prematch' ? ['snapshot_missing' => true] : ['removed' => true];
+            }
+            if (++$count % 25 === 0) {
+                delay(0.001);
+            }
+        }
+
+        return $missing;
     }
 
     private function cancelFlushTimer(?string &$timer, ?string $callbackId = null): void
@@ -1155,6 +1215,12 @@ class ListenBetfairOdds extends Command
                 storeInRedis('Football:matches', $cacheChanges, 30, false, $existingMatches, replace: $index !== null, fixtureSnapshot: $index);
             }
             $this->recordProcessingPhase('redis_write_ms', $startedAt);
+            $recordCache = app(FootballMatchCache::class);
+            if ($cacheChanges !== [] && $recordCache->active() && method_exists($recordCache, 'writeMetrics')) {
+                foreach ($recordCache->writeMetrics() as $phase => $value) {
+                    $this->processingPhases['cache_'.$phase] = ($this->processingPhases['cache_'.$phase] ?? 0) + $value;
+                }
+            }
             unset($changedMatches);
         }
 
