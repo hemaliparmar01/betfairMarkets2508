@@ -57,7 +57,19 @@ class OddsMonitorSnapshot
             $at = (int) ($entry['timestamp'] ?? 0);
             $id = (string) ($entry['betfair_match_id'] ?? '');
             if ($id !== '' && $at >= $start && $at < $end) {
-                $entries[$id] = array_replace($entry, ['unique_key' => $entry['unique_key'] ?? $key, '_from_cache' => true]);
+                $databaseEntry = $entries[$id] ?? null;
+                $entries[$id] = array_replace($databaseEntry ?? [], $entry, ['unique_key' => $entry['unique_key'] ?? $key, '_from_cache' => true]);
+                if ($databaseEntry !== null) {
+                    foreach (['unique_key', 'team1', 'team2', 'timestamp', 'result_status', 'tournament'] as $field) {
+                        if (isset($databaseEntry[$field]) && $databaseEntry[$field] !== '') {
+                            $entries[$id][$field] = $databaseEntry[$field];
+                        }
+                    }
+                    $entries[$id]['internal_backup'] = $databaseEntry['internal_backup'] ?? null;
+                    if (filled($databaseEntry['tournament_country'] ?? $databaseEntry['country'] ?? null)) {
+                        $entries[$id]['tournament_country'] = $databaseEntry['tournament_country'] ?? $databaseEntry['country'];
+                    }
+                }
             }
         }
         $entries = array_filter($entries, static fn (array $entry): bool => (int) ($entry['timestamp'] ?? 0) + 180 > now()->timestamp
@@ -145,7 +157,17 @@ class OddsMonitorSnapshot
         }
         $type = OddsMonitorMarkets::type($market);
         $missing = array_keys(array_diff_key($entries, $full));
+        if ($sport === 'football') {
+            foreach ($full as $id => $row) {
+                $runners = array_merge([], ...array_values($row['markets'] ?? []));
+                if (isset($entries[$id]) && ! array_any($runners, static fn (array $runner): bool => OddsMonitorMarkets::matches($runner, $market, $sport))) {
+                    $missing[] = $id;
+                }
+            }
+            $missing = array_values(array_unique($missing));
+        }
         $dbMarkets = $missing === [] ? collect() : DB::table($table.'_markets')->whereIn($table.'_match_unique_key', array_column(array_intersect_key($entries, array_flip($missing)), 'unique_key'))
+            ->when($sport === 'football', static fn ($query) => $query->whereIn('market_type', str_starts_with($type, 'OVER_UNDER_') ? [$type, 'ALT_TOTAL_GOALS'] : [$type]))
             ->get([$table.'_match_unique_key', 'market_id', 'payload'])->groupBy($table.'_match_unique_key');
         $priority = app(FootballController::class);
         $matches = [];
@@ -158,6 +180,12 @@ class OddsMonitorSnapshot
                     array_push($runners, ...array_values($book));
                 }
             } else {
+                foreach ($dbMarkets->get($entry['unique_key'], collect()) as $runner) {
+                    $runners[] = json_decode($runner->payload, true) ?? [];
+                }
+            }
+            if ($sport === 'football' && isset($full[$id])
+                && ! array_any($runners, static fn (array $runner): bool => OddsMonitorMarkets::matches($runner, $market, $sport))) {
                 foreach ($dbMarkets->get($entry['unique_key'], collect()) as $runner) {
                     $runners[] = json_decode($runner->payload, true) ?? [];
                 }
@@ -236,13 +264,14 @@ class OddsMonitorSnapshot
             }
             $rank = $sport === 'football' ? $priority->footballLeaguePriority($league, $country) : 999;
             $matches[] = ['id' => (string) $id, 'home' => (string) ($entry['team1'] ?? ''), 'away' => (string) ($entry['team2'] ?? ''),
-                'league' => $league, 'country' => $country, 'league_key' => $country.'|'.$league, 'priority' => $rank === 0 ? PHP_INT_MAX - 1 : $rank,
+                'league' => $league, 'country' => $country, 'league_key' => $country.'|'.$league, 'priority' => $sport === 'football' ? $this->competitionPriority($country, $league, $rank) : $rank,
                 'starts_at' => (int) $entry['timestamp'], 'remove_at' => (int) $entry['timestamp'] + 180,
                 'matched_total' => $volume['total'], 'matched_currency' => $volume['currency'],
                 'time' => CarbonImmutable::createFromTimestamp((int) $entry['timestamp'], $timezone)->format('H:i'), 'cells' => $cells];
         }
         usort($matches, static fn (array $a, array $b): int => ($sort === 'time' ? ($a['starts_at'] <=> $b['starts_at']) : 0)
             ?: ($a['priority'] <=> $b['priority']) ?: ($sort === 'league' ? strcmp($a['league_key'], $b['league_key']) : 0)
+            ?: (($b['matched_total'] ?? -1) <=> ($a['matched_total'] ?? -1))
             ?: ($a['starts_at'] <=> $b['starts_at']) ?: strcmp($a['id'], $b['id']));
 
         if ($sport === 'basketball') {
@@ -261,6 +290,25 @@ class OddsMonitorSnapshot
     private function competition(string $country, string $league): array
     {
         $normalize = static fn (string $value): string => strtolower(preg_replace('/[^a-z0-9]+/i', '', Str::ascii($value)));
+        $countryAliases = ['eng' => 'England', 'esp' => 'Spain', 'ita' => 'Italy', 'ger' => 'Germany', 'deu' => 'Germany',
+            'fra' => 'France', 'por' => 'Portugal', 'prt' => 'Portugal', 'ned' => 'Netherlands', 'nld' => 'Netherlands',
+            'tur' => 'Turkey', 'bel' => 'Belgium', 'sco' => 'Scotland', 'den' => 'Denmark'];
+        $country = $countryAliases[$normalize($country)] ?? $country;
+        $prefixes = ['English' => 'England', 'Spanish' => 'Spain', 'Italian' => 'Italy', 'German' => 'Germany',
+            'French' => 'France', 'Portuguese' => 'Portugal', 'Dutch' => 'Netherlands', 'Turkish' => 'Turkey',
+            'Belgian' => 'Belgium', 'Scottish' => 'Scotland', 'Danish' => 'Denmark'];
+        foreach ($prefixes as $prefix => $canonicalCountry) {
+            if (($country === '' || $normalize($country) === $normalize($canonicalCountry))
+                && preg_match('/^'.preg_quote($prefix, '/').'\s+/iu', $league)) {
+                $country = $canonicalCountry;
+                $league = preg_replace('/^'.preg_quote($prefix, '/').'\s+/iu', '', $league);
+                break;
+            }
+        }
+        $aliases = ['Germany|Bundesliga 2' => '2. Bundesliga', 'Germany|1. Bundesliga' => 'Bundesliga',
+            'Portugal|Liga Portugal' => 'Primeira Liga', 'Portugal|Liga Portugal Betclic' => 'Primeira Liga',
+            'Spain|LaLiga' => 'La Liga'];
+        $league = $aliases[$country.'|'.$league] ?? $league;
         $region = $normalize($country);
         $name = $normalize($league);
         $domesticMatches = [];
@@ -292,6 +340,27 @@ class OddsMonitorSnapshot
         }
 
         return count($domesticMatches) === 1 ? reset($domesticMatches) : [$country, $league];
+    }
+
+    private function competitionPriority(string $country, string $league, int $fallback): int
+    {
+        $featured = ['FIFA|FIFA World Cup', 'UEFA|UEFA European Championship (EURO)', 'UEFA|UEFA Champions League',
+            'UEFA|UEFA Europa League', 'UEFA|UEFA Conference League', 'England|Premier League', 'Spain|La Liga',
+            'Italy|Serie A', 'Germany|Bundesliga', 'France|Ligue 1', 'Portugal|Primeira Liga', 'Netherlands|Eredivisie',
+            'Turkey|Süper Lig', 'Belgium|Belgian Pro League', 'Scotland|Scottish Premiership', 'Greece|Super League Greece',
+            'Austria|Austrian Bundesliga', 'Switzerland|Swiss Super League', 'Denmark|Danish Superliga',
+            'Norway|Eliteserien', 'Sweden|Allsvenskan', 'Poland|Ekstraklasa', 'Czech Republic|Czech First League',
+            'Croatia|Croatian HNL', 'Serbia|Serbian SuperLiga', 'Romania|Romanian SuperLiga', 'Ukraine|Ukrainian Premier League',
+            'Israel|Israeli Premier League'];
+        $rank = array_search($country.'|'.$league, $featured, true);
+        if ($rank !== false) {
+            return $rank;
+        }
+        if ($fallback === PHP_INT_MAX || $fallback === 0) {
+            return PHP_INT_MAX;
+        }
+
+        return (in_array($country, ['FIFA', 'UEFA', 'World'], true) ? 2000 : 1000) + max(0, $fallback);
     }
 
     private function selection(array $runner, string $side, array $match): bool

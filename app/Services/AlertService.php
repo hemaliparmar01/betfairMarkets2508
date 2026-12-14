@@ -567,15 +567,41 @@ class AlertService
             return ($homeScore === 100 && $awayScore >= 50) || ($awayScore === 100 && $homeScore >= 50);
         });
         $candidates = $candidates->merge($cardCandidates)->unique('id');
+        $recoveredOcrNames = false;
+        if ($candidates->isEmpty() && ! $goal && $competition !== null && $sourceKickoff !== null
+            && ($this->noisySourceTeam($home) || $this->noisySourceTeam($away))) {
+            try {
+                $sourceTime = Carbon::createFromFormat('j M Y (H:i)', $sourceKickoff, 'UTC')->timestamp;
+            } catch (Throwable) {
+                $sourceTime = null;
+            }
+            if ($sourceTime !== null) {
+                $candidates = $availableFixtures->filter(function (FootballMatch $match) use ($home, $away, $sourceTime, $matchesCompetition): bool {
+                    if (abs($match->start_timestamp - $sourceTime) > 14 * 3600 || ! $matchesCompetition($match->tournament ?? '')) {
+                        return false;
+                    }
+                    foreach ([[$home, $away, $match->team1], [$away, $home, $match->team2]] as [$readable, $noisy, $canonical]) {
+                        if ($this->noisySourceTeam($noisy) && ! $this->noisySourceTeam($readable)
+                            && FootballFixtureNames::squad($readable) === FootballFixtureNames::squad($canonical)
+                            && FootballFixtureNames::mentionScore($readable, $canonical) === 100) {
+                            return true;
+                        }
+                    }
+
+                    return false;
+                });
+                $recoveredOcrNames = $candidates->isNotEmpty();
+            }
+        }
         $anchor = $candidates->first();
-        $conflictingTeams = (count($teamPairs) > 1 || $cardCandidates->isNotEmpty()) && $anchor !== null && $candidates->contains(static fn (FootballMatch $match): bool => FootballFixtureNames::similarity($normalizeTeam($match->team1), $normalizeTeam($anchor->team1)) < 80
+        $conflictingTeams = ($recoveredOcrNames || count($teamPairs) > 1 || $cardCandidates->isNotEmpty()) && $anchor !== null && $candidates->contains(static fn (FootballMatch $match): bool => FootballFixtureNames::similarity($normalizeTeam($match->team1), $normalizeTeam($anchor->team1)) < 80
             || FootballFixtureNames::similarity($normalizeTeam($match->team2), $normalizeTeam($anchor->team2)) < 80);
         $ambiguousCompetition = ! $goal && ! $hasLeague && $candidates->map(static fn (FootballMatch $match): string => mb_strtolower($normalizeLeague($match->tournament ?? '')))->unique()->count() !== 1;
         if ($candidates->isEmpty() || $conflictingTeams || $ambiguousCompetition || $candidates->max('start_timestamp') - $candidates->min('start_timestamp') > 900) {
             Log::info('Telegram source fixture could not be resolved uniquely.', ['message_id' => $message['message_id'], 'matches' => $candidates->count(),
                 'home' => $home, 'away' => $away, 'competition' => $competition, 'ocr_excerpt' => mb_substr($text, 0, 1500)]);
 
-            return $fallback($home, $away, $competition);
+            return $conflictingTeams ? null : $fallback($home, $away, $competition);
         }
         $candidates = $candidates->sortByDesc(static fn (FootballMatch $match): int => (filled($match->sports_api_pro_match_id) ? 2 : 0) + (filled($match->betfair_match_id) ? 1 : 0));
         $record = $candidates->first()->refresh();
@@ -591,10 +617,10 @@ class AlertService
         $oddsRecord = $candidates->first(static fn (FootballMatch $match): bool => filled($match->betfair_match_id));
         $sameSourceTeam = static fn (string $canonical, string $extracted): bool => FootballFixtureNames::similarity($normalizeTeam($canonical), $normalizeTeam($extracted)) >= $requiredSimilarity
             || FootballFixtureNames::mentionScore($extracted, $canonical) === 100;
-        $useExtractedNames = $versusTeams !== null && ! preg_match('/(?:^|\h)\p{L}(?=\h|$)/u', $home.' '.$away)
+        $useExtractedNames = ! $recoveredOcrNames && $versusTeams !== null && ! preg_match('/(?:^|\h)\p{L}(?=\h|$)/u', $home.' '.$away)
             && $sameSourceTeam($record->team1, $home) && $sameSourceTeam($record->team2, $away);
-        $match = array_replace($record->payload, ['team1' => $useExtractedNames ? $home : $this->sourceTeamDisplayName($record->team1, $wrappedTeams, 'home'),
-            'team2' => $useExtractedNames ? $away : $this->sourceTeamDisplayName($record->team2, $wrappedTeams, 'away'),
+        $match = array_replace($record->payload, ['team1' => $useExtractedNames ? $home : $this->sourceTeamDisplayName($record->team1, $recoveredOcrNames ? null : $wrappedTeams, 'home'),
+            'team2' => $useExtractedNames ? $away : $this->sourceTeamDisplayName($record->team2, $recoveredOcrNames ? null : $wrappedTeams, 'away'),
             'tournament' => $useExtractedNames && filled($competition) ? $competition : $record->tournament,
             'timestamp' => (int) $record->start_timestamp, 'result_status' => $record->result_status]);
         $matchId = filled($record->sports_api_pro_match_id) ? $record->sports_api_pro_match_id : ($oddsRecord === null ? null : 'betfair:'.$oddsRecord->betfair_match_id);
@@ -765,6 +791,12 @@ class AlertService
     }
 
     /** @param array<string, string>|null $wrapped */
+    private function noisySourceTeam(string $name): bool
+    {
+        return preg_match('/(?:^|\h)[a-z](?=\h|$)/u', $name) === 1
+            && preg_match('/(\p{L})\1{2,}/iu', $name) === 1;
+    }
+
     private function sourceTeamDisplayName(string $canonical, ?array $wrapped, string $side): string
     {
         if ($wrapped !== null && FootballFixtureNames::mentionScore($canonical, $wrapped[$side.'_suffix']) !== 100
@@ -821,8 +853,8 @@ class AlertService
         if ($signal === null) {
             return null;
         }
-        $name = static function (?string $value): string {
-            if ($value === null || ! preg_match('/[\p{L}]{2}/u', $value)) {
+        $name = function (?string $value): string {
+            if ($value === null || $this->noisySourceTeam($value) || ! preg_match('/[\p{L}]{2}/u', $value)) {
                 return '—';
             }
 

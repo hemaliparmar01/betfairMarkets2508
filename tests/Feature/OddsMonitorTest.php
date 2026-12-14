@@ -58,6 +58,52 @@ class OddsMonitorTest extends TestCase
             'tournament' => $league, 'start_timestamp' => $start, 'result_status' => 'Prematch', 'payload' => ['tournament_country' => 'England']]);
     }
 
+    public function test_major_competitions_and_busy_fixtures_rank_first_without_losing_unpriced_matches(): void
+    {
+        $this->travelTo(CarbonImmutable::parse('2026-12-14 10:00:00', 'UTC'));
+        foreach ([['lower', 'Croatian HNL', 'Croatia', 11], ['serie-low', 'Italian Serie A', '', 12],
+            ['serie-big', 'Serie A', 'ITA', 14], ['premier', 'English Premier League', '', 13],
+            ['unknown', 'Unlisted Local League', 'Elsewhere', 15], ['second', 'Serie B', 'Italy', 16]] as [$id, $league, $country, $hour]) {
+            $this->fixture($id, now()->setTime($hour, 0)->timestamp, $league);
+            FootballMatch::where('betfair_match_id', $id)->update(['payload' => json_encode(['tournament_country' => $country])]);
+        }
+        foreach (['serie-low' => 100, 'serie-big' => 10000] as $id => $total) {
+            foreach (['Arsenal', 'The Draw', 'Chelsea'] as $index => $runnerName) {
+                $runner = ['marketId' => $id, 'marketType' => 'MATCH_ODDS', 'runnerId' => (string) $index,
+                    'runner' => $runnerName, 'matched' => $index === 0 ? $total : 0, 'backOdds' => 2.0];
+                FootballMarket::create(['selection_key' => $id.'-'.$index, 'football_match_unique_key' => 'fixture-'.$id,
+                    'market_id' => $id, 'market_type' => 'MATCH_ODDS', 'payload' => $runner]);
+            }
+        }
+        Redis::set('Football:matches', json_encode(['fixture-serie-big' => ['betfair_match_id' => 'serie-big',
+            'team1' => 'Arsenal', 'team2' => 'Chelsea', 'timestamp' => now()->setTime(14, 0)->timestamp,
+            'result_status' => 'Prematch', 'tournament' => 'Serie A', 'country' => 'Italy',
+            'markets' => ['totals' => [['marketId' => 'totals', 'marketType' => 'OVER_UNDER_25', 'runner' => 'Over 2.5']]]]]));
+        $monitor = app(OddsMonitorSnapshot::class);
+        $matches = $monitor->snapshot('today', 'match', 'league', 'UTC')['matches'];
+        $this->assertSame(['premier', 'serie-big', 'serie-low', 'lower', 'second', 'unknown'], array_column($matches, 'id'));
+        $this->assertSame('Italy|Serie A', $matches[1]['league_key']);
+        $this->assertSame(10000.0, $matches[1]['matched_total']);
+        $this->assertSame('Italy|Serie A', $matches[2]['league_key']);
+        $this->assertSame(['lower', 'serie-low', 'premier', 'serie-big', 'unknown', 'second'],
+            array_column($monitor->snapshot('today', 'match', 'time', 'UTC')['matches'], 'id'));
+        $this->assertNull($matches[0]['cells']['home']['betfair']);
+    }
+
+    public function test_stale_cache_metadata_cannot_hide_a_current_database_fixture(): void
+    {
+        $this->travelTo(CarbonImmutable::parse('2026-12-14 10:00:00', 'UTC'));
+        $this->fixture('current', now()->addHour()->timestamp, 'Italian Serie A');
+        FootballMatch::where('betfair_match_id', 'current')->update(['payload' => json_encode(['country' => 'Italy'])]);
+        Redis::set('Football:matches', json_encode(['fixture-current' => ['betfair_match_id' => 'current',
+            'team1' => 'Arsenal', 'team2' => 'Chelsea', 'timestamp' => now()->subHour()->timestamp,
+            'result_status' => 'Finished', 'tournament' => '', 'internal_backup' => ['reason' => 'cutoff'], 'markets' => []]]));
+        $matches = app(OddsMonitorSnapshot::class)->snapshot('today', 'match', 'league', 'UTC')['matches'];
+        $this->assertCount(1, $matches);
+        $this->assertSame('current', $matches[0]['id']);
+        $this->assertSame('Italy|Serie A', $matches[0]['league_key']);
+    }
+
     public function test_bundesliga_matches_with_missing_country_share_the_same_league_group(): void
     {
         $this->travelTo(CarbonImmutable::parse('2026-12-11 11:36:14', 'UTC'));

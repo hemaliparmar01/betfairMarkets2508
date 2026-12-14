@@ -452,6 +452,32 @@ class AlertSystemTest extends TestCase
         $this->assertDatabaseCount('football_matches', 0);
     }
 
+    #[TestWith([false])]
+    #[TestWith([true])]
+    public function test_corrupted_bremen_opponent_uses_only_a_unique_canonical_fixture(bool $ambiguous): void
+    {
+        $this->fixture(['team1' => 'Werder Bremen', 'team2' => 'Bayer 04 Leverkusen', 'tournament' => 'German Bundesliga']);
+        if ($ambiguous) {
+            $this->fixture(['unique_key' => 'second-bremen', 'sportsApiPro_match_id' => 54321,
+                'team1' => 'Werder Bremen', 'team2' => 'Bayern Munich', 'tournament' => 'German Bundesliga']);
+        }
+        $date = gmdate('j M Y (H:i)', time() - 9 * 60);
+        $id = app(AlertService::class)->source($this->source("Football. Germany. Bundesliga\n$date\nMatch: Werder Bremen f VS f li eeeraaaan\nTotal. Over (0.5). 1st half 1.512\nLIVE\ntime elapsed: 19:09\n0:0"));
+        if ($id === null) {
+            $this->assertTrue($ambiguous);
+
+            return;
+        }
+        $payload = json_decode(DB::table('alerts')->find($id)->payload, true);
+        if ($ambiguous) {
+            $this->assertTrue($payload['context']['unresolved_fixture']);
+            $this->assertStringNotContainsString('Leverkusen', $payload['match']);
+            $this->assertStringNotContainsString('eeeraaaan', $payload['match']);
+        } else {
+            $this->assertSame('Werder Bremen vs Bayer 04 Leverkusen', $payload['match']);
+        }
+    }
+
     public function test_unreadable_versus_logo_fragments_are_never_presented_as_team_names(): void
     {
         config(['services.telegram.allow_unresolved_source' => true]);
