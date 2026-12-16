@@ -7,6 +7,7 @@ use App\Models\MatchScenario;
 use App\Models\MatchScenarioSetting;
 use App\Services\MatchScenarioData;
 use App\Services\MatchScenarioRules;
+use App\Services\MatchScenarioTiming;
 use App\Services\MatchScenarioWriter;
 use App\Services\OddsMonitorMarkets;
 use Carbon\CarbonImmutable;
@@ -19,7 +20,7 @@ class DispatchMatchScenarios extends Command
 {
     protected $signature = 'scenarios:dispatch';
 
-    protected $description = 'Prepare due preliminary and final market views and expire five-day archives';
+    protected $description = 'Prepare one final market view five minutes before kickoff and expire five-day archives';
 
     private array $counts = [];
 
@@ -67,7 +68,7 @@ class DispatchMatchScenarios extends Command
         MatchScenarioRules::validateRules($settings->rules);
         $now = now()->timestamp;
         foreach (OddsMonitorMarkets::SPORTS as $sport => [$prefix, $table]) {
-            foreach (['preliminary' => [58 * 60, 62 * 60], 'final' => [12 * 60, 15 * 60]] as $stage => [$minimum, $maximum]) {
+            foreach (['final' => [MatchScenarioTiming::FINAL_MINIMUM_SECONDS, MatchScenarioTiming::FINAL_MAXIMUM_SECONDS]] as $stage => [$minimum, $maximum]) {
                 DB::table($table.'_matches')->where('result_status', 'Prematch')->whereNotNull('betfair_match_id')
                     ->whereBetween('start_timestamp', [$now + $minimum, $now + $maximum])->lazyById(10)->each(function (object $fixture) use ($sport, $stage, $data, $engine, $settings): void {
                         $this->counts['candidates']++;

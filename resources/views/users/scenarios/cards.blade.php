@@ -21,27 +21,15 @@
     </div>
     @php
         $content = $scenario->content ?? [];
-        $mainLabel = $content['main_scenario']['label'][$locale] ?? $selectionLabel($scenario->decision['main'] ?? null);
-        $alternativeLabel = $content['alternative_scenario']['label'][$locale] ?? $selectionLabel($scenario->decision['alternative'] ?? null);
-        $reasons = $content['reasons'][$locale] ?? $content[$locale]['reasons'] ?? [];
-        $risk = preg_replace('/^\s*⚠\x{FE0F}?\s*/u', '', $content['risk'][$locale] ?? $content[$locale]['risk'] ?? '—');
-        $changeNote = $content['change_note'][$locale] ?? null;
+        $mainLabel = \App\Services\MatchScenarioLabels::localized($content['main_scenario'] ?? null, $scenario->decision['main'] ?? null, $locale, $selectionLabel($scenario->decision['main'] ?? null));
+        $alternativeLabel = \App\Services\MatchScenarioLabels::localized($content['alternative_scenario'] ?? null, $scenario->decision['alternative'] ?? null, $locale, $selectionLabel($scenario->decision['alternative'] ?? null));
     @endphp
     <div class="card-body">
         <div class="scenario-block"><span class="scenario-label">{{ $ka ? 'მთავარი სცენარი' : 'Main Scenario' }}</span><strong class="scenario-value scenario-main-value">{{ $mainLabel }}</strong></div>
         <div class="scenario-block scenario-alternative"><span class="scenario-label">{{ $ka ? 'ალტერნატიული სცენარი' : 'Alternative' }}</span><span class="scenario-value">{{ $alternativeLabel }}</span></div>
     </div>
     <div class="card-footer">
-        <h3 class="reasons-heading">{{ $ka ? 'რატომ?' : 'Reasons' }}</h3>
-        <ul class="reasons-list">@foreach ($reasons as $reason)<li>{{ $reason }}</li>@endforeach</ul>
-        <div class="risk-text">⚠️ {{ $ka ? 'რისკი' : 'Risk' }}: {{ $risk }}</div>
-        @if ($changeNote !== null)
-        <p class="change-note">{{ $changeNote }}</p>
-        @endif
-        @if (!empty($scenario->evidence['data_gaps']))
-        <p class="data-gap">{{ $ka ? 'ზოგიერთი ბაზრის მონაცემები არასრულია; შესაბამისი სიგნალები შეზღუდულია.' : 'Some market data or histories are incomplete; affected signals are limited.' }}</p>
-        @endif
-        <p class="status-bar">{{ $archive ? ($ka ? 'მატჩი დაწყებულია — ანალიზი დაარქივებულია.' : 'Match started — view archived.') : ($scenario->stage === 'final' ? ($ka ? '✅ საბოლოო ვერდიქტი — ბაზარი დაფიქსირდა მატჩის დაწყებამდე.' : '✅ Final Verdict — market captured before kick-off.') : ($ka ? '⚠️ წინასწარი ხედვა. საბოლოო განახლება მატჩამდე 5 წუთით ადრე.' : '⚠️ Preliminary View. Final update is scheduled for 5 minutes before kick-off.')) }}</p>
+        <p class="status-bar">{{ $archive ? ($ka ? 'მატჩი დაწყებულია — ანალიზი დაარქივებულია.' : 'Match started — view archived.') : ($ka ? '✅ საბოლოო ვერდიქტი (მატჩამდე 5 წუთით ადრე)' : '✅ Final Verdict (5 minutes before kick-off)') }}</p>
     </div>
 </article>
 @empty

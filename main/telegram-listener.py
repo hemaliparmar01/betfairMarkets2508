@@ -102,7 +102,20 @@ def tsv_team_header(payload):
                     line = {'center': middle, 'words': []}
                     lines.append(line)
                 line['words'].append(word)
-            name = ' '.join(word['text'] for line in lines for word in sorted(line['words'], key=lambda item: item['x']))
+            selected_words = []
+            for line in lines:
+                clusters = []
+                for word in sorted(line['words'], key=lambda item: item['x']):
+                    previous = clusters[-1][-1] if clusters else None
+                    gap = word['x'] - previous['x'] - previous['w'] if previous else 0
+                    if previous is None or gap > max(12, min(previous['h'], word['h']) * 1.2):
+                        clusters.append([])
+                    clusters[-1].append(word)
+                # Shirt/crest text sits between the outer team name and the central score/VS.
+                # Keep the outer text cluster on each line, preserving wrapped club names.
+                if clusters:
+                    selected_words.extend(clusters[0] if side == 'home' else clusters[-1])
+            name = ' '.join(word['text'] for word in selected_words)
             if len(name) < 3 or len(name) > 120 or not any(character.isalpha() for character in name) or re.search(r'\b(Football|League|Accepted|Leave|Reply|Registration|Download)\b', name, re.I):
                 break
             names.append(name)

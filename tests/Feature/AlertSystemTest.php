@@ -18,6 +18,7 @@ use App\Repositories\CustomerRepository;
 use App\Services\AlertService;
 use App\Services\CustomerAuthService;
 use App\Services\FootballMatchCache;
+use App\Services\TelegramSourceSignal;
 use App\Services\TennisMatchCache;
 use Database\Factories\CustomerFactory;
 use Illuminate\Broadcasting\AnonymousEvent;
@@ -307,6 +308,24 @@ class AlertSystemTest extends TestCase
         $followUp = app(AlertService::class)->source(array_replace($this->source($text."\nGOAL!\nScore: 0 - 1\nTime: 10'"), ['message_id' => 100]));
         $this->assertNotNull($followUp);
         $this->assertDatabaseHas('alerts', ['id' => $followUp, 'parent_alert_id' => $id]);
+    }
+
+    public function test_team_first_half_goal_signal_never_borrows_match_winner_or_general_first_half_total_odds(): void
+    {
+        $fixture = $this->fixture(['team1' => 'Juventus', 'team2' => 'Monza 1912']);
+        foreach (['MATCH_ODDS' => ['Juventus', 1.40], 'FIRST_HALF_GOALS_05' => ['Over 0.5 Goals', 1.80]] as $type => [$name, $price]) {
+            FootballMarket::create(['selection_key' => 'exact-market-'.$type, 'football_match_unique_key' => $fixture->unique_key,
+                'market_type' => $type, 'runner' => $name, 'payload' => ['marketType' => $type, 'runner' => $name,
+                    'backOdds' => $price, 'backSize' => 100, 'liquidity_updated_at' => microtime(true), 'market_status' => 'OPEN']]);
+        }
+        $signal = TelegramSourceSignal::parse('Total 1. (0.5) Over. 1st half');
+        $this->assertSame('team_total_goals', $signal['family']);
+        $this->assertSame(1, $signal['team']);
+        $this->assertSame(1, $signal['period']);
+        $method = new ReflectionMethod(AlertService::class, 'sourceSignalBack');
+        $this->assertNull($method->invoke(app(AlertService::class), $fixture, $signal));
+        $general = TelegramSourceSignal::parse('Total. Over (0.5). 1st half');
+        $this->assertSame(1.80, $method->invoke(app(AlertService::class), $fixture, $general));
     }
 
     #[TestWith(['Total 1. (0.5) Over. 1st half 1.5'])]
@@ -3183,6 +3202,54 @@ OCR;
         $this->assertNull($payload['minute']);
         $this->assertNull($payload['score']);
         $this->assertNull($payload['context']['betfair_back'] ?? null);
+    }
+
+    #[TestWith([false])]
+    #[TestWith([true])]
+    public function test_zaragoza_structured_header_wins_over_longer_crest_noise_and_conflicting_card_mentions(bool $hasFixtures): void
+    {
+        config(['services.telegram.allow_unresolved_source' => false]);
+        $this->freezeTime();
+        if ($hasFixtures) {
+            $this->fixture(['unique_key' => 'zaragoza-barcelona', 'sportsApiPro_match_id' => 537400,
+                'team1' => 'Real Zaragoza', 'team2' => 'Barcelona', 'tournament' => 'Spain Copa del Rey',
+                'result_status' => 'Prematch', 'timestamp' => time() + 3600]);
+            $this->fixture(['unique_key' => 'zaragoza-short-barcelona', 'sportsApiPro_match_id' => 537401,
+                'team1' => 'Zaragoza', 'team2' => 'Barcelona', 'tournament' => 'Spain Copa del Rey',
+                'result_status' => 'Prematch', 'timestamp' => time() + 3600]);
+        }
+        $customer = $this->customer(['popup_enabled' => false]);
+        Http::fake(['api.telegram.org/*' => Http::response(['ok' => true, 'result' => ['message_id' => 5374]])]);
+        $text = "Match: Real Zaragoza VS Barcelona\nFootball. Spain Copa del Rey\nReal Zaragoza 9 VS oS Barcelona\nTotal. Over (1.5). 1st half 1.72\nStatus: Accepted";
+
+        $id = app(AlertService::class)->source($this->source($text));
+
+        $this->assertNotNull($id);
+        $payload = json_decode(DB::table('alerts')->find($id)->payload, true);
+        $this->assertSame('Real Zaragoza vs Barcelona', $payload['match']);
+        $this->assertSame('FIRST_HALF_GOALS_15', $payload['context']['signal']['market_type']);
+        if ($hasFixtures) {
+            $this->assertSame('537400', $payload['match_id']);
+        } else {
+            $this->assertTrue($payload['context']['unresolved_fixture']);
+        }
+        app(AlertService::class)->deliver($this->delivery($id, $customer));
+        Http::assertSent(fn ($request): bool => str_contains($request['text'], 'Match: Real Zaragoza vs Barcelona')
+            && ! str_contains($request['text'], 'oS Barcelona') && str_contains($request['text'], 'Over 1.5'));
+    }
+
+    public function test_gaziantep_source_names_reach_the_outgoing_alert_without_a_database_fixture(): void
+    {
+        config(['services.telegram.allow_unresolved_source' => false]);
+        $customer = $this->customer(['popup_enabled' => false]);
+        Http::fake(['api.telegram.org/*' => Http::response(['ok' => true, 'result' => ['message_id' => 125]])]);
+        $id = app(AlertService::class)->source($this->source("Match: Gaziantep VS Besiktas\nFootball. Turkey. Super Lig\n14 Dec 2026 (18:45)\nTotal 2. (0.5) Over. 1st half 1.49\nLIVE\ntime elapsed: 18:09\n0:0"));
+        $this->assertNotNull($id);
+        $payload = json_decode(DB::table('alerts')->find($id)->payload, true);
+        $this->assertSame('Gaziantep vs Besiktas', $payload['match']);
+        $this->assertDatabaseCount('football_matches', 0);
+        app(AlertService::class)->deliver($this->delivery($id, $customer));
+        Http::assertSent(fn ($request): bool => str_contains($request['text'], 'Match: Gaziantep vs Besiktas'));
     }
 
     public function test_source_clear_image_names_are_sent_without_a_database_fixture_even_when_legacy_placeholder_mode_is_disabled(): void

@@ -35,7 +35,7 @@
         </div>
         <p><strong>BF Markets</strong></p>
         <p>{{ __('Website:') }} <a href="https://bfmarketsanalytics.com" target="_blank">https://bfmarketsanalytics.com</a></p>
-        <p>{{ __('Email:') }} <a href="mailto:office@bfmarketsanalytics.com">{{ __('office') }}@bfmarketsanalytics{{ __('.com') }}</a></p>
+        <p>{{ __('Email:') }} <a href="mailto:office@bfmarketsanalytics.com">office@bfmarketsanalytics.com</a></p>
     </div>
 
     <div class="privacy-policy-divider h-px [background:var(--surface-subtle)] [margin:24px_0] [transition:background_0.3s] dark:[background:rgb(var(--surface))]"></div>
@@ -159,7 +159,7 @@
             <li>{{ __('withdraw consent where processing is based on consent;') }}</li>
             <li>{{ __('exercise your right to data portability where applicable by law.') }}</li>
         </ul>
-        <p>{{ __('For any questions or requests, please contact us at:') }} <a href="mailto:office@bfmarketsanalytics.com">{{ __('office') }}@bfmarketsanalytics{{ __('.com') }}</a></p>
+        <p>{{ __('For any questions or requests, please contact us at:') }} <a href="mailto:office@bfmarketsanalytics.com">office@bfmarketsanalytics.com</a></p>
     </div>
 
     <div class="privacy-policy-divider h-px [background:var(--surface-subtle)] [margin:24px_0] [transition:background_0.3s] dark:[background:rgb(var(--surface))]"></div>
@@ -236,7 +236,7 @@
             <span class="privacy-policy-section-number inline-flex items-center justify-center [width:34px] [height:34px] [border-radius:10px] [background:linear-gradient(135deg,_var(--surface-heading),_var(--surface-primary))] text-white font-bold [font-size:14px] shrink-0">17</span>
             <span class="privacy-policy-section-title [font-size:20px] font-bold [color:rgb(var(--text-main))] [letter-spacing:-0.3px] [transition:color_0.3s] dark:[color:var(--text-on-primary)] [&_i]:[color:rgb(var(--primary))] [&_i]:[margin-right:8px] [&_i]:[font-size:18px] max-[768px]:[font-size:17px]"><i class="fas fa-envelope"></i> {{ __('Contact') }}</span>
         </div>
-        <p><i class="fas fa-envelope [color:rgb(var(--primary))]! [margin-right:8px]!"></i> <a href="mailto:office@bfmarketsanalytics.com">{{ __('office') }}@bfmarketsanalytics{{ __('.com') }}</a></p>
+        <p><i class="fas fa-envelope [color:rgb(var(--primary))]! [margin-right:8px]!"></i> <a href="mailto:office@bfmarketsanalytics.com">office@bfmarketsanalytics.com</a></p>
     </div>
 
 @endsection

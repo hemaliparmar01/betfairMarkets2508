@@ -88,7 +88,7 @@ trait FootballTrait
         ['Japan', ['J1 League', 'J.League']],
         ['South Korea', ['K League 1']],
         ['China', ['Chinese Super League', 'Super League']],
-        ['Australia', ['A-League Men', 'A-League']],
+        ['Australia', ['A-League Men', 'A-League', 'Australian A-League Men', 'Australian A-League']],
         ['South Africa', ['South African Premier Division', 'Premier Soccer League', 'Premiership']],
         ['Egypt', ['Egyptian Premier League', 'Premier League']],
         ['Morocco', ['Botola Pro', 'Botola']],

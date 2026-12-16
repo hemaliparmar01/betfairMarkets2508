@@ -66,10 +66,10 @@ class DiagnoseMatchScenarios extends Command
             return self::FAILURE;
         }
         $status = ['utc' => now()->toIso8601String(), 'enabled' => (bool) config('match_scenarios.enabled'),
-            'model' => config('match_scenarios.anthropic_model'), 'provider_configured' => $writer->ready(),
+            'provider' => $writer->provider(), 'model' => $writer->model(), 'provider_configured' => $writer->ready(),
             'queue_connection' => config('queue.default'), 'queue' => config('match_scenarios.queue'),
             'key_org' => 'Model authentication alone does not identify the Console organization; verify the key workspace in Console.',
-            'windows_minutes' => ['preliminary' => [58, 62], 'final_generation' => [12, 15], 'final_publish' => 5]];
+            'windows_minutes' => ['preliminary' => null, 'final_generation' => [4, 5], 'final_publish' => 'when_ready_before_kickoff', 'target_minutes_before_kickoff' => 5]];
         try {
             $status['dispatch_heartbeat'] = Cache::get('MatchScenarios:dispatch');
         } catch (Throwable) {
@@ -98,7 +98,7 @@ class DiagnoseMatchScenarios extends Command
             $base = DB::table($table.'_matches')->whereBetween('start_timestamp', [now()->subHours(6)->timestamp, now()->addHours(48)->timestamp]);
             $counts[$sport] = ['upcoming_linked_prematch' => (clone $base)->where('result_status', 'Prematch')->whereNotNull('betfair_match_id')
                 ->where('start_timestamp', '>', now()->timestamp)->count()];
-            foreach (['preliminary' => [58, 62], 'final' => [12, 15]] as $stage => [$minimum, $maximum]) {
+            foreach (['final' => [4, 5]] as $stage => [$minimum, $maximum]) {
                 $counts[$sport][$stage.'_window'] = (clone $base)->where('result_status', 'Prematch')->whereNotNull('betfair_match_id')
                     ->whereBetween('start_timestamp', [now()->addMinutes($minimum)->timestamp, now()->addMinutes($maximum)->timestamp])->count();
             }
@@ -109,15 +109,15 @@ class DiagnoseMatchScenarios extends Command
                 $query->where('start_timestamp', '>', now()->timestamp)->where('result_status', 'Prematch')->whereNotNull('betfair_match_id');
                 if ($this->option('due')) {
                     $query->where('start_timestamp', '<=', now()->addMinutes(75)->timestamp)
-                        ->orderByRaw('CASE WHEN start_timestamp BETWEEN ? AND ? OR start_timestamp BETWEEN ? AND ? THEN 0 ELSE 1 END',
-                            [now()->addMinutes(12)->timestamp, now()->addMinutes(15)->timestamp, now()->addMinutes(58)->timestamp, now()->addMinutes(62)->timestamp]);
+                        ->orderByRaw('CASE WHEN start_timestamp BETWEEN ? AND ? THEN 0 ELSE 1 END',
+                            [now()->addMinutes(4)->timestamp, now()->addMinutes(5)->timestamp]);
                 }
             }
             foreach ($query->orderBy('start_timestamp')->limit($needle !== '' ? 8 : ($this->option('due') ? 12 : 1))->get() as $fixture) {
                 $minutes = ($fixture->start_timestamp - now()->timestamp) / 60;
                 $sample = ['sport' => $sport, 'match' => $fixture->team1.' — '.$fixture->team2, 'betfair_match_id' => $fixture->betfair_match_id,
                     'minutes_to_kickoff' => round($minutes, 2), 'status' => $fixture->result_status,
-                    'stage_due' => $minutes >= 58 && $minutes <= 62 ? 'preliminary' : ($minutes >= 12 && $minutes <= 15 ? 'final' : 'outside_generation_windows')];
+                    'stage_due' => $minutes >= 4 && $minutes <= 5 ? 'final' : 'outside_generation_windows'];
                 if ($fixture->betfair_match_id !== null) {
                     try {
                         $evidence = $data->build($sport, $fixture);

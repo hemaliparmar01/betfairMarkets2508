@@ -263,7 +263,7 @@
             <span class="tos-section-number inline-flex items-center justify-center [width:34px] [height:34px] [border-radius:10px] [background:linear-gradient(135deg,_var(--surface-heading),_var(--surface-primary))] text-white font-bold [font-size:14px] shrink-0">17</span>
             <span class="tos-section-title [font-size:20px] font-bold [color:rgb(var(--text-main))] [letter-spacing:-0.3px] [transition:color_0.3s] dark:[color:var(--text-on-primary)] [&_i]:[color:rgb(var(--primary))] [&_i]:[margin-right:8px] [&_i]:[font-size:18px] max-[768px]:[font-size:17px]"><i class="fas fa-envelope"></i> {{ __('Contact Information') }}</span>
         </div>
-        <p><i class="fas fa-envelope [color:rgb(var(--primary))]! [margin-right:8px]!"></i> <a href="mailto:office@bfmarketsanalytics.com">{{ __('office') }}@bfmarketsanalytics{{ __('.com') }}</a></p>
+        <p><i class="fas fa-envelope [color:rgb(var(--primary))]! [margin-right:8px]!"></i> <a href="mailto:office@bfmarketsanalytics.com">office@bfmarketsanalytics.com</a></p>
     </div>
 
 @endsection

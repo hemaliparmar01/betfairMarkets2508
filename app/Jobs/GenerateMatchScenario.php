@@ -3,6 +3,7 @@
 namespace App\Jobs;
 
 use App\Models\MatchScenario;
+use App\Services\MatchScenarioTiming;
 use App\Services\MatchScenarioWriter;
 use Illuminate\Contracts\Queue\ShouldBeUnique;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -44,12 +45,11 @@ class GenerateMatchScenario implements ShouldBeUnique, ShouldQueue
         try {
             $scenario = MatchScenario::query()->find($this->scenarioId);
             if ($scenario === null || $scenario->status === 'ready' || $scenario->attempts >= 3
-                || $scenario->kickoff_at->isPast() || ($scenario->stage === 'final' && now()->greaterThanOrEqualTo($scenario->publish_at))) {
+                || now()->greaterThanOrEqualTo($scenario->kickoff_at) || $scenario->stage !== 'final') {
                 return;
             }
             $remaining = $scenario->kickoff_at->timestamp - now()->timestamp;
-            $window = $scenario->stage === 'final' ? [12 * 60, 15 * 60] : [58 * 60, 62 * 60];
-            if ($scenario->attempts === 0 && ($remaining < $window[0] || $remaining > $window[1])) {
+            if ($scenario->attempts === 0 && $remaining > MatchScenarioTiming::FINAL_MAXIMUM_SECONDS) {
                 $scenario->update(['status' => 'failed', 'failure_code' => 'start_window_missed']);
 
                 return;
@@ -67,7 +67,7 @@ class GenerateMatchScenario implements ShouldBeUnique, ShouldQueue
                 throw $error;
             }
             $scenario->refresh();
-            if ($scenario->kickoff_at->isPast() || ($scenario->stage === 'final' && now()->greaterThanOrEqualTo($scenario->publish_at))) {
+            if (now()->greaterThanOrEqualTo($scenario->kickoff_at) || $scenario->stage !== 'final') {
                 $scenario->update(['status' => 'failed', 'failure_code' => 'deadline_missed']);
 
                 return;

@@ -1,8 +1,8 @@
 @extends('admin.layouts.main')
-@section('title', 'Claude Opus 5.5 — Post-Match Review')
+@section('title', 'Post-Match Analysis')
 @section('content')
 <div class="mx-auto max-w-5xl p-6">
-<h1 class="text-2xl font-bold">Claude Opus 5.5</h1>
+<h1 class="text-2xl font-bold">Post-Match Analysis</h1>
 <p class="my-4">Automated post-match reviews · Daily at 03:00 Asia/Tbilisi. Suggestions require manual review; no rules are changed automatically.</p>
 <form method="GET" class="my-4 flex flex-wrap gap-3">
 <label>History <select name="days" class="rounded border p-2">@foreach ([7,14,30] as $option)<option value="{{ $option }}" @selected($days === $option)>Last {{ $option }} days</option>@endforeach</select></label>
@@ -32,7 +32,7 @@
 <div><dt class="font-semibold">Actual Result</dt><dd>{{ $score === null ? 'Awaiting a confirmed final score and settlement basis' : $score['home'].' – '.$score['away'] }}@if ($score !== null) · {{ str_replace('_',' ', $lesson->result_snapshot['score_basis']) }}@endif</dd></div>
 <div><dt class="font-semibold">Was it correct?</dt><dd>{{ $lesson->was_correct === null ? 'Not assessed' : ($lesson->was_correct ? '✅ Yes' : '❌ No') }}</dd></div>
 @if ($lesson->status === 'ready')
-<div><dt class="font-semibold">Claude’s Comment</dt><dd>{{ $lesson->content['why'] }}</dd></div>
+<div><dt class="font-semibold">Analysis Comment</dt><dd>{{ $lesson->content['why'] }}</dd></div>
 <div><dt class="font-semibold">Lesson Learned</dt><dd>{{ $lesson->content['lesson_learned'] }}</dd></div>
 <div><dt class="font-semibold">Suggested Update — for review only</dt><dd>{{ $lesson->content['suggested_rule_update'] }}</dd></div>
 @else

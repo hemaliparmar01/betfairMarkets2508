@@ -557,7 +557,12 @@ class AlertService
                 && array_any($teamPairs, static fn (array $pair): bool => FootballFixtureNames::similarity($normalizeTeam($match->team1), $normalizeTeam($pair[0])) >= $requiredSimilarity
                     && FootballFixtureNames::similarity($normalizeTeam($match->team2), $normalizeTeam($pair[1])) >= $requiredSimilarity)
                 && $matchesCompetition($match->tournament ?? ''));
-        $cardCandidates = $goal ? collect() : $availableFixtures->filter(function (FootballMatch $match) use ($text, $womenCompetition, $matchesCompetition): bool {
+        $exactCandidates = $hasTeams && preg_match('/^\h*Match\h*:/imu', $context) === 1 ? $candidates->filter(static fn (FootballMatch $match): bool => FootballFixtureNames::similarity($normalizeTeam($match->team1), $normalizeTeam($home)) === 100.0
+            && FootballFixtureNames::similarity($normalizeTeam($match->team2), $normalizeTeam($away)) === 100.0) : collect();
+        if ($exactCandidates->isNotEmpty()) {
+            $candidates = $exactCandidates;
+        }
+        $cardCandidates = $goal || $exactCandidates->isNotEmpty() ? collect() : $availableFixtures->filter(function (FootballMatch $match) use ($text, $womenCompetition, $matchesCompetition): bool {
             if (($womenCompetition && preg_match('/\bwomen\b/iu', $match->tournament ?? '') !== 1) || ! $matchesCompetition($match->tournament ?? '')) {
                 return false;
             }
@@ -739,7 +744,8 @@ class AlertService
             }
             $home = trim($names[1]);
             $away = trim($names[2]);
-            for ($offset = 0; $offset < 2; $offset++) {
+            $structuredHeader = preg_match('/^(?:⚽\h*)?Match\h*:/iu', $line) === 1;
+            for ($offset = 0; ! $structuredHeader && $offset < 2; $offset++) {
                 $continuation = $lines[$next + $offset] ?? '';
                 if (! preg_match('/^[\p{L}][\p{L}\p{M}\p{N}\h.\x{0027}\x{2019}-]*$/u', $continuation)
                     || preg_match('/^(?:Total|Over|Under|Status|Accepted|Football|League|Market|LIVE|Registration|Download|A goal|Goal in|Leave|Reply|Share|CODE|Betfair|Pinnacle)\b/iu', $continuation)) {
@@ -751,6 +757,9 @@ class AlertService
                 && preg_match('/\p{L}{3}/u', $name) === 1
                 && ! preg_match('/^(?:Status|Accepted|Football|League|Market|Total|Registration|Download|Leave|eave|Reply|Share|Comment)\b/iu', $name);
             if ($plausible($home) && $plausible($away)) {
+                if ($structuredHeader) {
+                    return [$home, $away];
+                }
                 $pairs[] = [$home, $away];
             }
         }

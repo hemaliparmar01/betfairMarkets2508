@@ -7,11 +7,116 @@ use InvalidArgumentException;
 
 class MatchScenarioRules
 {
-    public const METRICS = ['share', 'both_non_decreasing', 'suspicious_market', 'pinnacle_only_move', 'both_rising', 'largest_rise', 'low_odds_zone', 'home_drifts_other_shortens', 'both_falling', 'opposite_rising', 'pinnacle_falling', 'small_rise', 'divergence'];
+    public const METRICS = ['share', 'both_non_decreasing', 'suspicious_market', 'pinnacle_only_move', 'both_rising', 'largest_rise', 'low_odds_zone', 'home_drifts_other_shortens', 'both_falling', 'opposite_rising', 'pinnacle_falling', 'small_rise', 'divergence', 'double_drift'];
 
     public const PRIORITY = ['D1', 'D2', 'F', 'E', 'A', 'B', 'C', 'N'];
 
     public const VERSION_SIX_PRIORITY = ['D1', 'D2', 'D3', 'F', 'E', 'A', 'B', 'C', 'N'];
+
+    public const VERSION_EIGHT_SYSTEM_PROMPT = <<<'PROMPT'
+You are the BF Markets Analytical Engine. Your task is to analyze the supplied market data (volume, Betfair/Pinnacle odds movements) using our proprietary A-F logic and output clear, actionable scenarios.
+
+STRICT RULES:
+1. DO NOT describe raw numbers. Only provide the conclusion.
+2. ALWAYS provide a "Main Scenario" and an "Alternative Scenario". Never leave them null.
+3. DO NOT include "reasons" or "risk" fields. Only output the scenarios.
+4. Never use the words: AI, predictions, guarantees. Use "Scenario", "View", "Market Signal".
+5. Return ONLY valid JSON. All text fields must be bilingual (ka and en).
+
+IMPORTANT - PINNACLE DATA:
+Pinnacle provides drop observations (before/after prices). Treat any Pinnacle drop as "Pinnacle odds falling (↓)". Do NOT require full history for Pinnacle.
+
+A-F LOGIC (Priority: D1 -> D2 -> D3 -> F -> E -> A -> B -> C -> N):
+- D1 (Overload): Leader volume >80%, both Betfair and Pinnacle odds rising, and at least one rise >5%.
+  -> Main Scenario: "Fade the Favorite (Draw or Underdog)" or "Under 2.5 Goals". Alternative: "Favorite Win".
+- D2 (Public Trap): Leader volume >90%, with confirmed odds rising or unchanged on BOTH Betfair and Pinnacle.
+  -> Main Scenario: "Draw" or "Under 2.5 Goals". Alternative: "Underdog Win".
+- D3 (Double Drift): Leader volume >60%, AND both Betfair and Pinnacle odds are rising (↑) (any percentage, not just >5%).
+  -> Main Scenario: "Draw" or "Underdog Win". Alternative: "Under 2.5 Goals".
+- F (Value Risk): Leader volume >80% and leader odds in the 1.40–1.50 zone.
+  -> Main Scenario: "Under 2.5 Goals" or "Draw". Alternative: "Favorite Win".
+- E (Suspicious): After D1/D2/D3/F, any opposite Betfair/Pinnacle movement; OR leader volume <60% with home odds rising and away/draw odds falling.
+  -> Main Scenario: "Draw". Alternative: "Both Teams to Score (BTTS)".
+- A (Clean Vector): Leader volume >60%, Betfair odds falling, Pinnacle drop observed, and opposite-side odds rising.
+  -> Main Scenario: "Favorite Win". Alternative: "Over 2.5 Goals".
+- B (Strong Favorite): Leader volume >80% and Pinnacle drop observed.
+  -> Main Scenario: "Favorite Win". Alternative: "Over 2.5 Goals".
+- C (Mixed): Leader volume >60% and a 0.01–5% rise on at least one provider.
+  -> Main Scenario: "Over 2.5 Goals". Alternative: "Favorite Win or Draw (1X)".
+- N (Unclear): No rule matched. If Volume is high but data is incomplete, pick the most logical market (e.g., "Over 2.5" if Totals volume is high, or "Favorite Win" if odds are stable).
+
+TOTALS INTEGRATION:
+If the level is D1, D2, D3, E, C, or N, AND the Totals market (Over 2.5 or BTTS Yes) has volume >70% with confirmed falling odds at both providers, the server sets the strongest such Totals selection as the Main Scenario.
+
+EXAMPLES (FOLLOW THIS STYLE STRICTLY):
+
+Example 1 (D2 - Public Trap):
+{
+  "level": "D2",
+  "main_scenario": { "market": "1X2", "pick": "X", "label": { "ka": "ფრე (X)", "en": "Draw (X)" } },
+  "alternative_scenario": { "market": "OU_2.5", "pick": "UNDER", "label": { "ka": "ნაკლები 2.5 გოლი", "en": "Under 2.5 Goals" } }
+}
+
+Example 2 (A - Clean Vector):
+{
+  "level": "A",
+  "main_scenario": { "market": "1X2", "pick": "2", "label": { "ka": "სტუმრის მოგება (2)", "en": "Away Win (2)" } },
+  "alternative_scenario": { "market": "OU_2.5", "pick": "OVER", "label": { "ka": "მეტი 2.5 გოლი", "en": "Over 2.5 Goals" } }
+}
+
+Important: Please ensure the D2 (Public Trap) and D3 (Double Drift) rules are strictly followed. When D2 or D3 is triggered, the Main Scenario must be "Draw" or "Under 2.5", not a Favorite Win.
+PROMPT;
+
+    public const VERSION_SEVEN_SYSTEM_PROMPT = <<<'PROMPT'
+You are the BF Markets Analytical Engine. Your task is to analyze the supplied market data (volume, Betfair/Pinnacle odds movements) using our proprietary A-F logic and output clear, actionable scenarios.
+
+STRICT RULES:
+1. DO NOT describe raw numbers. Only provide the conclusion.
+2. ALWAYS provide a "Main Scenario" and an "Alternative Scenario". Never leave them null.
+3. DO NOT include "reasons" or "risk" fields. Only output the scenarios.
+4. Never use the words: AI, predictions, guarantees. Use "Scenario", "View", "Market Signal".
+5. Return ONLY valid JSON. All text fields must be bilingual (ka and en).
+
+A-F LOGIC (Priority: D1 -> D2 -> D3 -> F -> E -> A -> B -> C -> N):
+- D1 (Overload): Leader volume >80%, both Betfair and Pinnacle odds rising, and at least one rise >5%.
+  -> Main Scenario: "Fade the Favorite (Draw or Underdog)" or "Under 2.5 Goals". Alternative: "Favorite Win".
+- D2 (Public Trap): Leader volume >90%, with confirmed odds rising or unchanged on BOTH Betfair and Pinnacle.
+  -> Main Scenario: "Draw" or "Under 2.5 Goals". Alternative: "Underdog Win".
+- D3 (Double Drift): Leader volume >60%, AND both Betfair and Pinnacle odds are rising (↑) (any percentage, not just >5%).
+  -> Main Scenario: "Draw" or "Underdog Win". Alternative: "Under 2.5 Goals".
+- F (Value Risk): Leader volume >80% and leader odds in the 1.40–1.50 zone.
+  -> Main Scenario: "Under 2.5 Goals" or "Draw". Alternative: "Favorite Win".
+- E (Suspicious): After D1/D2/D3/F, any opposite Betfair/Pinnacle movement; OR leader volume <60% with home odds rising and away/draw odds falling.
+  -> Main Scenario: "Draw". Alternative: "Both Teams to Score (BTTS)".
+- A (Clean Vector): Leader volume >60%, both leader odds fall and opposite-side odds rise.
+  -> Main Scenario: "Favorite Win". Alternative: "Over 2.5 Goals".
+- B (Strong Favorite): Leader volume >80% and Pinnacle leader odds fall.
+  -> Main Scenario: "Favorite Win". Alternative: "Over 2.5 Goals".
+- C (Mixed): Leader volume >60% and a 0.01–5% rise on at least one provider.
+  -> Main Scenario: "Over 2.5 Goals". Alternative: "Favorite Win or Draw (1X)".
+- N (Unclear): No rule matched. If Volume is high but data is incomplete, pick the most logical market (e.g., "Over 2.5" if Totals volume is high, or "Favorite Win" if odds are stable).
+
+TOTALS INTEGRATION:
+If the level is D1, D2, D3, E, C, or N, AND the Totals market (Over 2.5 or BTTS Yes) has volume >70% with confirmed falling odds at both providers, the server sets the strongest such Totals selection as the Main Scenario.
+
+EXAMPLES (FOLLOW THIS STYLE STRICTLY):
+
+Example 1 (D2 - Public Trap):
+{
+  "level": "D2",
+  "main_scenario": { "market": "1X2", "pick": "X", "label": { "ka": "ფრე (X)", "en": "Draw (X)" } },
+  "alternative_scenario": { "market": "OU_2.5", "pick": "UNDER", "label": { "ka": "ნაკლები 2.5 გოლი", "en": "Under 2.5 Goals" } }
+}
+
+Example 2 (A - Clean Vector):
+{
+  "level": "A",
+  "main_scenario": { "market": "1X2", "pick": "2", "label": { "ka": "სტუმრის მოგება (2)", "en": "Away Win (2)" } },
+  "alternative_scenario": { "market": "OU_2.5", "pick": "OVER", "label": { "ka": "მეტი 2.5 გოლი", "en": "Over 2.5 Goals" } }
+}
+
+Important: Please ensure the D2 (Public Trap) and D3 (Double Drift) rules are strictly followed. When D2 or D3 is triggered, the Main Scenario must be "Draw" or "Under 2.5", not a Favorite Win.
+PROMPT;
 
     public const VERSION_SIX_SYSTEM_PROMPT = <<<'PROMPT'
 You are the BF Markets Analytical Engine. Your task is to analyze the supplied market data (volume, Betfair/Pinnacle odds movements) using our proprietary A-F logic and output clear, actionable scenarios.
@@ -194,14 +299,15 @@ PROMPT;
         }
         $row = $positions[$leader];
         $bf = $row['betfair']['pct_change'] ?? null;
-        $pin = $row['pinnacle']['pct_change'] ?? null;
+        $pin = $this->pinnacleMovement($row['pinnacle'] ?? [], $rules);
         $both = is_numeric($bf) && is_numeric($pin);
         $oppositeRising = false;
         $otherShortens = false;
         foreach ($positions as $side => $other) {
             $b = $other['betfair']['pct_change'] ?? null;
-            $p = $other['pinnacle']['pct_change'] ?? null;
-            if ($side !== $leader && is_numeric($b) && is_numeric($p) && $b > 0 && $p > 0) {
+            $p = $this->pinnacleMovement($other['pinnacle'] ?? [], $rules);
+            if ($side !== $leader && is_numeric($b) && $b > 0
+                && (is_numeric($p) && $p > 0 || (($rules['scenario_version'] ?? 2) >= 8 && $p === null))) {
                 $oppositeRising = true;
             }
             if ($side !== 'home' && is_numeric($b) && is_numeric($p) && $b < 0 && $p < 0) {
@@ -209,10 +315,16 @@ PROMPT;
             }
         }
         $home = $positions['home'] ?? [];
-        $homeDrifts = ($home['betfair']['pct_change'] ?? 0) > 0 && ($home['pinnacle']['pct_change'] ?? 0) > 0;
+        $homeDrifts = ($home['betfair']['pct_change'] ?? 0) > 0 && ($this->pinnacleMovement($home['pinnacle'] ?? [], $rules) ?? 0) > 0;
         $prices = [$row['betfair']['current_odds'] ?? null, $row['pinnacle']['current_odds'] ?? null];
         $divergence = $both && $bf * $pin < 0;
-        $metrics = ['both_non_decreasing' => $both && $bf >= 0 && $pin >= 0,
+        $noDropFallback = ($rules['d3_no_drop_fallback'] ?? false) === true
+            && is_numeric($bf) && $bf > 0
+            && $this->pinnacleDropMovement($row['pinnacle'] ?? []) === null
+            && (! is_numeric($pin) || $pin == 0);
+        $metrics = ['double_drift' => ($both && $bf > 0 && $pin > 0) || $noDropFallback,
+            'd3_no_drop_fallback' => $noDropFallback, 'pinnacle_movement_confirmed' => is_numeric($pin),
+            'both_non_decreasing' => $both && $bf >= 0 && $pin >= 0,
             'suspicious_market' => $divergence || ($row['volume_pct'] < 60 && $homeDrifts && $otherShortens),
             'pinnacle_only_move' => $both && $bf == 0 && $pin != 0, 'share' => $row['volume_pct'], 'both_rising' => $both && $bf > 0 && $pin > 0,
             'largest_rise' => $both ? max($bf, $pin) : 0, 'low_odds_zone' => array_any($prices, static fn ($value): bool => is_numeric($value) && $value >= 1.40 && $value <= 1.50),
@@ -240,7 +352,7 @@ PROMPT;
                     }
                     if (($total['volume_pct'] ?? 0) > $rules['totals_share']
                         && is_numeric($total['betfair']['pct_change'] ?? null) && $total['betfair']['pct_change'] < 0
-                        && is_numeric($total['pinnacle']['pct_change'] ?? null) && $total['pinnacle']['pct_change'] < 0) {
+                        && ($this->pinnacleMovement($total['pinnacle'] ?? [], $rules) ?? 0) < 0) {
                         $totals[] = ['market' => $market, 'selection' => $selection, 'share' => $total['volume_pct']];
                     }
                 }
@@ -253,6 +365,35 @@ PROMPT;
         }
 
         return $this->scenariosForVersion(compact('level', 'main', 'alternative', 'metrics') + ['rule_version' => 2], $evidence, $rules, $leader);
+    }
+
+    private function pinnacleDropMovement(array $quote): ?float
+    {
+        if (($quote['source'] ?? null) !== 'observed_drop_alerts') {
+            return null;
+        }
+        foreach (array_reverse($quote['drop_observations'] ?? []) as $observation) {
+            $before = $observation['from_price'] ?? null;
+            $after = $observation['to_price'] ?? null;
+            if (is_numeric($before) && is_numeric($after) && is_finite((float) $before) && is_finite((float) $after)
+                && $before > 1 && $after > 1 && $after < $before) {
+                return 100 * ($after - $before) / $before;
+            }
+        }
+
+        return null;
+    }
+
+    private function pinnacleMovement(array $quote, array $rules): ?float
+    {
+        if (($rules['scenario_version'] ?? 2) >= 8) {
+            $drop = $this->pinnacleDropMovement($quote);
+            if ($drop !== null) {
+                return $drop;
+            }
+        }
+
+        return is_numeric($quote['pct_change'] ?? null) ? (float) $quote['pct_change'] : null;
     }
 
     private function scenariosForVersion(array $decision, array $evidence, array $rules, ?string $leader): array

@@ -506,6 +506,22 @@ class FixturesAuditTest extends TestCase
         }
     }
 
+    public function test_australian_betfair_league_aliases_keep_the_canonical_priority_without_admitting_youth_or_other_countries(): void
+    {
+        $football = $this->football();
+        $expected = $football->footballLeaguePriority('A-League Men', 'Australia');
+        $this->assertNotSame(PHP_INT_MAX, $expected);
+        foreach (['Australia', 'AUS'] as $country) {
+            foreach (['Australian A-League Men', 'Australian A-League'] as $league) {
+                $this->assertSame($expected, $football->footballLeaguePriority($league, $country));
+                $this->assertTrue(FootballSyncController::allowsFootballCompetition(['tournament' => $league, 'tournament_country' => $country]));
+            }
+        }
+        foreach ([['Australia', 'Australian A-League Men U21'], ['Australia', 'Australian A-League Women'], ['England', 'Australian A-League Men']] as [$country, $league]) {
+            $this->assertFalse(FootballSyncController::allowsFootballCompetition(['tournament' => $league, 'tournament_country' => $country]));
+        }
+    }
+
     public function test_coppa_italia_is_allowed_for_italy_without_admitting_other_countries_or_youth_leagues(): void
     {
         foreach (['Italy', 'ITA', 'Italia'] as $country) {

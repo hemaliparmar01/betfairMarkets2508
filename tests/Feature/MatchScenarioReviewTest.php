@@ -271,7 +271,7 @@ class MatchScenarioReviewTest extends TestCase
             'result_snapshot' => ['final_score' => ['home' => 0, 'away' => 0], 'score_basis' => '90_minutes_including_stoppage']]);
         MatchScenarioLessonFactory::new()->create(['home' => 'Old Hidden Club', 'kickoff_at' => now()->subDays(20)]);
 
-        $this->get($url.'?days=14')->assertSee('Claude Opus 5.5')->assertSee('Lesson Learned')
+        $this->get($url.'?days=14')->assertSee('Post-Match Analysis')->assertDontSee('Claude Opus 5.5')->assertSee('Lesson Learned')
             ->assertSee('<script>alert(1)</script>')->assertDontSee('<script>alert(1)</script>', false)->assertDontSee('Old Hidden Club');
         $this->getJson($url.'?days=500')->assertUnprocessable();
     }

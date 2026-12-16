@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+set -euo pipefail
+MODE=${1:-}
+case "$MODE" in ''|--check) ;; *) echo 'Usage: bash bf-admin-analysis-name-check.sh [--check]' >&2; exit 2;; esac
+STAGE=$(mktemp -d /private/tmp/bf-admin-analysis-name.XXXXXXXX)
+trap 'rm -rf "$STAGE"' EXIT
+python3 - "$STAGE" <<'EXTRACT'
+import base64,io,pathlib,sys,zipfile
+root=pathlib.Path(sys.argv[1])
+with zipfile.ZipFile(io.BytesIO(base64.b64decode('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'))) as archive:archive.extractall(root)
+EXTRACT
+python3 -I "$STAGE/deploy.py" "$STAGE" --check
+
+
+if [ "$MODE" = --check ]; then exit 0; fi
+TARGET=hemali@138.68.179.136
+UPLOAD=$(ssh "$TARGET" 'umask 077; mktemp -d /home/hemali/bf-admin-analysis-name.XXXXXXXX')
+[[ "$UPLOAD" =~ ^/home/hemali/bf-admin-analysis-name\.[A-Za-z0-9]+$ ]] || exit 1
+rsync -av "$STAGE/" "$TARGET:$UPLOAD/"
+ssh -t "$TARGET" "sudo flock -n /run/lock/bf-auto-retention.lock python3 -I '$UPLOAD/deploy.py' '$UPLOAD'" 2>&1 | tee /private/tmp/bf-admin-analysis-name-check-result.log

@@ -20,15 +20,33 @@ class MatchScenarioData
             $match = array_replace($match, $cached);
         }
         $runners = array_merge([], ...array_values($match['markets'] ?? []));
-        $missingMarkets = array_values(array_filter(self::MARKETS, static fn (string $market): bool => ! array_any($runners, static fn (array $runner): bool => OddsMonitorMarkets::matches($runner, $market, $sport))));
-        if ($missingMarkets !== []) {
-            foreach (DB::table($table.'_markets')->where($table.'_match_unique_key', $fixture->unique_key)->pluck('payload') as $json) {
-                $runner = json_decode($json, true);
-                if (is_array($runner) && array_any($missingMarkets, static fn (string $market): bool => OddsMonitorMarkets::matches($runner, $market, $sport))) {
-                    $runners[] = $runner;
-                }
+        $books = [];
+        foreach ($runners as $runner) {
+            $books[(string) ($runner['marketId'] ?? '')][] = $runner;
+        }
+        $databaseBooks = [];
+        foreach (DB::table($table.'_markets')->where($table.'_match_unique_key', $fixture->unique_key)->pluck('payload') as $json) {
+            $runner = json_decode($json, true);
+            if (is_array($runner) && isset($runner['marketId'])) {
+                $databaseBooks[(string) $runner['marketId']][] = $runner;
             }
         }
+        foreach ($databaseBooks as $id => $databaseBook) {
+            $cachedBook = $books[$id] ?? [];
+            if ($cachedBook === []) {
+                $books[$id] = $databaseBook;
+
+                continue;
+            }
+            if (array_any($cachedBook, static fn (array $runner): bool => ! empty($runner['suspended'])
+                || in_array($runner['market_status'] ?? 'OPEN', ['CLOSED', 'SUSPENDED'], true))) {
+                continue;
+            }
+            if (count($cachedBook) < count($databaseBook)) {
+                $books[$id] = $databaseBook;
+            }
+        }
+        $runners = array_merge([], ...array_values($books));
         $data = ['sport' => $sport, 'event_id' => (string) $fixture->betfair_match_id, 'match' => $fixture->team1.' — '.$fixture->team2,
             'home' => $fixture->team1, 'away' => $fixture->team2, 'league' => $fixture->tournament,
             'country' => $match['tournament_country'] ?? $match['country'] ?? '', 'kickoff' => (int) $fixture->start_timestamp,
@@ -105,13 +123,22 @@ class MatchScenarioData
             if (in_array($normalized, ['draw', 'the draw', 'tie'], true)) {
                 return 'draw';
             }
+            $exact = [];
+            $compatible = [];
             foreach (['home' => 'team1', 'away' => 'team2'] as $side => $field) {
-                if (FootballFixtureNames::team($name) === FootballFixtureNames::team((string) ($match[$field] ?? ''))) {
-                    return $side;
+                $team = (string) ($match[$field] ?? '');
+                if (FootballFixtureNames::team($name) !== '' && FootballFixtureNames::team($name) === FootballFixtureNames::team($team)) {
+                    $exact[] = $side;
+                }
+                if (FootballFixtureNames::similarity($name, $team) >= 80) {
+                    $compatible[] = $side;
                 }
             }
+            if (count($exact) === 1) {
+                return $exact[0];
+            }
 
-            return null;
+            return count($exact) === 0 && count($compatible) === 1 ? $compatible[0] : null;
         }
         foreach ($market === 'btts' ? ['yes', 'no'] : ['over', 'under'] as $side) {
             if ($normalized === $side || str_starts_with($normalized, $side.' ')) {
@@ -169,6 +196,9 @@ class MatchScenarioData
                 $quote['first_observed_odds'] = $history[0]['from'];
                 $quote['history_complete'] = false;
                 $quote['source'] = 'observed_drop_alerts';
+                $quote['drop_observations'] = array_map(static fn (array $point): array => [
+                    'timestamp' => $point['timestamp'], 'from_price' => $point['from'], 'to_price' => $point['odds'],
+                ], $history);
                 $result[$market][$side] = $quote;
             }
         }

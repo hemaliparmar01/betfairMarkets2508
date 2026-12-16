@@ -3,6 +3,7 @@
 namespace App\Console\Commands;
 
 use App\Models\MatchScenario;
+use App\Models\MatchScenarioSetting;
 use App\Services\MatchScenarioWriter;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Schema;
@@ -16,7 +17,7 @@ class CheckMatchScenarios extends Command
 
     public function handle(MatchScenarioWriter $writer): int
     {
-        $status = ['enabled' => (bool) config('match_scenarios.enabled'), 'model' => config('match_scenarios.anthropic_model'),
+        $status = ['enabled' => (bool) config('match_scenarios.enabled'), 'provider' => $writer->provider(), 'model' => $writer->model(),
             'provider_configured' => $writer->ready(), 'languages' => ['ka', 'en'], 'queue' => config('match_scenarios.queue')];
         $success = true;
         try {
@@ -33,11 +34,19 @@ class CheckMatchScenarios extends Command
             $success = false;
             if ($writer->ready()) {
                 try {
+                    $settings = MatchScenarioSetting::query()->where('name', 'default')->first();
+                    $decision = ['level' => 'N', 'main' => null, 'alternative' => null];
+                    $prompt = config('match_scenarios.prompt');
+                    if (($settings?->rules['scenario_version'] ?? 0) >= 7) {
+                        $decision = ['level' => 'N', 'rule_version' => $settings->rules['scenario_version'],
+                            'main' => ['market' => 'match', 'selection' => 'draw'],
+                            'alternative' => ['market' => '2.5', 'selection' => 'under']];
+                        $prompt = $settings->system_prompt;
+                    }
                     $result = $writer->write(['purpose' => 'connectivity_self_test', 'markets' => [],
-                        'data_gaps' => ['Self-test only: no real fixture, prices or volume supplied.']],
-                        ['level' => 'N', 'main' => null, 'alternative' => null],
-                        config('match_scenarios.prompt').' This is a connectivity self-test only. Explain that no real match, prices, volume or market analysis is available; do not invent any numeric evidence.');
-                    $primaryPassed = $result['provider'] === 'anthropic';
+                        'data_gaps' => ['Self-test only: no real fixture, prices or volume supplied.']], $decision,
+                        $prompt.' This is a non-publishing connectivity self-test with placeholder selections, not an analysis of a real match. Do not invent evidence.');
+                    $primaryPassed = $result['provider'] === $writer->provider();
                     $success = $primaryPassed && $status['storage_ready'];
                     $status['api_test'] = $primaryPassed ? 'passed' : 'fallback_only';
                     $status['api_provider'] = $result['provider'];

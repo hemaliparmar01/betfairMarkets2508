@@ -168,6 +168,25 @@ class TelegramListenerTest(unittest.TestCase):
             self.assertTrue(requests[0]['text'].startswith('Match: Kairat VS CS Universitatea Craiova\n'))
         self.assertEqual(scope['tsv_team_header']('malformed TSV'), '')
 
+    def test_crest_letters_and_years_are_not_part_of_the_source_team_names(self):
+        import ast
+        tree = ast.parse((ROOT / 'server/telegram-listener.py').read_text())
+        scope = {'re': __import__('re')}
+        functions = [node for node in tree.body if isinstance(node, ast.FunctionDef)
+                     and node.name in ['tsv_team_header', 'hocr_team_header']]
+        exec(compile(ast.Module(body=functions, type_ignores=[]), 'ocr-helper', 'exec'), scope)
+        header = 'level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n'
+        words = [(70, 25, 73, 14, 'Gaziantep'), (163, 25, 23, 12, 'GFK'),
+                 (198, 23, 29, 20, 'VS'), (240, 25, 23, 12, 'BJK'),
+                 (283, 25, 67, 14, 'Besiktas'), (20, 70, 40, 14, 'Total.')]
+        tsv = header + ''.join(f'5\t1\t1\t1\t1\t{i}\t{x}\t{y}\t{w}\t{h}\t95\t{text}\n'
+                               for i, (x, y, w, h, text) in enumerate(words))
+        self.assertEqual(scope['tsv_team_header'](tsv), 'Match: Gaziantep VS Besiktas')
+        for location in ['main', 'server', 'local']:
+            _, _, requests = self.execute_listener(ROOT / location / 'telegram-listener.py',
+                                                  ocr_version=b'tesseract 5.5.0', layout_tsv=tsv)
+            self.assertTrue(requests[0]['text'].startswith('Match: Gaziantep VS Besiktas\n'))
+
     def test_live_score_layout_preserves_numbered_and_wrapped_club_names(self):
         import ast
         tree = ast.parse((ROOT / 'main/telegram-listener.py').read_text())
